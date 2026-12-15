@@ -14,11 +14,11 @@ const LINE: u32 = 0x232833;
 pub const SLOTS: i32 = 10;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Item { Resume, Save, Load, Options, Disc, TouchSize, Reset, Quit }
+enum Item { Resume, Save, Load, Options, Disc, AutoSave, TouchSize, Reset, Quit }
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Page { Main, Options, Disc }
+enum Page { Main, Options, Disc, Continue }
 
-pub enum Action { None, Close, Save(i32), Load(i32), Reset, Quit, Disc(u32), Cycle(usize, i32), SaveOptions, TouchSize(i32) }
+pub enum Action { None, Close, Save(i32), Load(i32), Reset, Quit, Disc(u32), Cycle(usize, i32), SaveOptions, TouchSize(i32), AutoSave, ContinueAuto }
 
 /// O que o menu precisa saber do jogo para desenhar.
 pub struct Ctx<'a> {
@@ -63,6 +63,10 @@ pub struct Menu {
     pub insets: [f32; 4],
     /// tamanho dos botões da tela (só em aparelho de toque); None esconde o item
     pub touch_size: Option<i32>,
+    /// salvamento automático deste jogo: None esconde o item (desligado em Configurações)
+    pub autosave: Option<bool>,
+    /// quando foi o salvamento automático oferecido ao abrir ("HOJE 14:32")
+    pub auto_when: String,
 }
 
 fn trap(g: &mut Gfx, y0: f32, y1: f32, xl0: f32, xr0: f32, xl1: f32, xr1: f32, rgb: u32, a: f32) {
@@ -76,7 +80,7 @@ impl Menu {
         Menu { open: false, closing: false, t_open: 0.0, page: Page::Main, sel: 0, scroll: 0, sel_y: 0.0, slot: 0, toast: String::new(),
             toast_until: 0.0, toast_len: 2.5, accent, title: title.into(), console: console.into(), core_name: core_name.into(), items: Vec::new(),
             last_t: 0.0, held_dir: 0, held_rep: 0.0, axis_last: [0; 2], rows: Vec::new(), max_rows_last: 3, panel_right: 0.0,
-            back_box: (0.0, 0.0, 0.0, 0.0), drag: None, s: 1.0, insets: [0.0; 4], touch_size: None }
+            back_box: (0.0, 0.0, 0.0, 0.0), drag: None, s: 1.0, insets: [0.0; 4], touch_size: None, autosave: None, auto_when: String::new() }
     }
 
     pub fn is_active(&self, now: f64) -> bool { self.open || (now < self.toast_until && !self.toast.is_empty()) }
@@ -94,9 +98,22 @@ impl Menu {
         self.items = vec![Item::Resume, Item::Save, Item::Load];
         if !visible(ctx.opts).is_empty() { self.items.push(Item::Options); }
         if ctx.disc_count > 1 { self.items.push(Item::Disc); }
+        if self.autosave.is_some() { self.items.push(Item::AutoSave); }
         if self.touch_size.is_some() { self.items.push(Item::TouchSize); }
         self.items.push(Item::Reset);
         self.items.push(Item::Quit);
+    }
+
+    /// Ao abrir um jogo que tem salvamento automático: continuar dele ou abrir normalmente.
+    pub fn show_continue(&mut self, now: f64, when: &str) {
+        self.open = true;
+        self.closing = false;
+        self.t_open = now;
+        self.page = Page::Continue;
+        self.sel = 0;
+        self.scroll = 0;
+        self.sel_y = 0.0;
+        self.auto_when = when.into();
     }
 
     pub fn close(&mut self, now: f64) {
@@ -115,7 +132,7 @@ impl Menu {
     fn go(&mut self, p: Page) { self.page = p; self.sel = 0; self.scroll = 0; }
 
     fn count(&self, ctx: &Ctx) -> usize {
-        match self.page { Page::Main => self.items.len(), Page::Disc => ctx.disc_count as usize, Page::Options => visible(ctx.opts).len() }
+        match self.page { Page::Main => self.items.len(), Page::Disc => ctx.disc_count as usize, Page::Options => visible(ctx.opts).len(), Page::Continue => 2 }
     }
 
     fn activate(&mut self, ctx: &Ctx, now: f64) -> Action {
@@ -130,17 +147,19 @@ impl Menu {
                 Item::Options => { self.go(Page::Options); Action::None }
                 Item::Disc => { self.go(Page::Disc); self.sel = ctx.disc_index as usize; Action::None }
                 Item::TouchSize => Action::TouchSize(0),
+                Item::AutoSave => Action::AutoSave,
                 Item::Reset => { self.close(now); Action::Reset }
                 Item::Quit => Action::Quit,
             },
             Page::Disc => { let i = self.sel as u32; self.go(Page::Main); Action::Disc(i) }
+            Page::Continue => { self.close(now); if self.sel == 0 { Action::ContinueAuto } else { Action::Close } }
             Page::Options => { let v = visible(ctx.opts); if v.is_empty() { Action::None } else { Action::Cycle(v[self.sel], 1) } }
         }
     }
 
     fn back(&mut self, now: f64) -> Action {
         match self.page {
-            Page::Main => { self.close(now); Action::Close }
+            Page::Main | Page::Continue => { self.close(now); Action::Close }
             p => {
                 let target = if p == Page::Options { Item::Options } else { Item::Disc };
                 self.go(Page::Main);
@@ -157,6 +176,8 @@ impl Menu {
         let d = dir.signum();
         if self.page == Page::Main && matches!(self.items[self.sel], Item::Save | Item::Load) {
             self.slot = (self.slot + d).rem_euclid(SLOTS);
+        } else if self.page == Page::Main && self.items[self.sel] == Item::AutoSave {
+            return Action::AutoSave;
         } else if self.page == Page::Main && self.items[self.sel] == Item::TouchSize {
             return Action::TouchSize(d);
         } else if self.page == Page::Options {
@@ -289,7 +310,7 @@ impl Menu {
         let ac = self.accent;
         let [il, _it, ir, _ib] = self.insets;
         g.rect(0.0, 0.0, cw, ch, BG, 0.55 * a);
-        let mut pw = if self.page == Page::Options { 0.64 } else { 0.52 } * cw;
+        let mut pw = if matches!(self.page, Page::Options | Page::Continue) { 0.64 } else { 0.52 } * cw;
         if pw < 640.0 * s { pw = (640.0 * s).min(cw); }
         let slant = 110.0 * s;
         let off = -(1.0 - k as f32) * 70.0 * s;
@@ -300,8 +321,8 @@ impl Menu {
         let pad = (64.0 * s).max(il + 28.0 * s) + off;
         let cons = if self.console.is_empty() { self.core_name.to_uppercase() } else { self.console.to_uppercase() };
         let hy = 64.0 * s;
-        g.text(F_MONO, 17.0 * s, pad, hy, ac, a, &format!("PAUSADO  ·  {cons}"), 3.0 * s);
-        let title = match self.page { Page::Options => "Opções do núcleo".to_string(), Page::Disc => "Trocar disco".to_string(), Page::Main => self.title.clone() }.to_uppercase();
+        g.text(F_MONO, 17.0 * s, pad, hy, ac, a, &format!("{}  ·  {cons}", if self.page == Page::Continue { "SALVAMENTO AUTOMÁTICO" } else { "PAUSADO" }), 3.0 * s);
+        let title = match self.page { Page::Options => "Opções do núcleo".to_string(), Page::Disc => "Trocar disco".to_string(), Page::Main | Page::Continue => self.title.clone() }.to_uppercase();
         let maxw = pw - slant - (pad - off) - 40.0 * s;
         let mut tsize = 76.0 * s;
         while tsize > 36.0 * s && g.text_w(F_TITLE, tsize, &title, 0.0) > maxw * 1.9 { tsize -= 4.0 * s; }
@@ -340,11 +361,13 @@ impl Menu {
                     let it = self.items[i];
                     let label = match it {
                         Item::Resume => "Continuar", Item::Save => "Salvar estado", Item::Load => "Carregar estado", Item::Options => "Opções do núcleo",
-                        Item::Disc => "Trocar disco", Item::TouchSize => "Tamanho dos botões", Item::Reset => "Reiniciar jogo", Item::Quit => "Sair para a central",
+                        Item::Disc => "Trocar disco", Item::AutoSave => "Salvamento automático", Item::TouchSize => "Tamanho dos botões", Item::Reset => "Reiniciar jogo", Item::Quit => "Sair para a central",
                     }.to_string();
                     if matches!(it, Item::Save | Item::Load) {
                         let empty = it == Item::Load && !ctx.slot_exists[self.slot as usize];
                         (label, format!("ESPAÇO {}{}", self.slot + 1, if empty { " · VAZIO" } else { "" }), true)
+                    } else if it == Item::AutoSave {
+                        (label, if self.autosave == Some(true) { "LIGADO".into() } else { "DESLIGADO".into() }, true)
                     } else if it == Item::TouchSize {
                         (label, format!("{}%", self.touch_size.unwrap_or(100)), true)
                     } else { (label, String::new(), false) }
@@ -352,6 +375,10 @@ impl Menu {
                 Page::Disc => {
                     let lab = ctx.disc_labels.get(i).cloned().unwrap_or_default();
                     (format!("Disco {}{}{}", i + 1, if lab.is_empty() { "" } else { " · " }, lab), if ctx.disc_index as usize == i { "NO DRIVE".into() } else { String::new() }, false)
+                }
+                Page::Continue => {
+                    if i == 0 { ("Continuar de onde parou".to_string(), format!("SALVO {}", self.auto_when.to_uppercase()), false) }
+                    else { ("Abrir o jogo normalmente".to_string(), String::new(), false) }
                 }
                 Page::Options => {
                     let o = &ctx.opts[vis[i]];
@@ -392,7 +419,7 @@ impl Menu {
         let (fy, mut fx) = (ch - 58.0 * s, pad);
         fx += if self.page == Page::Options { self.chip(g, fx, fy, "← →", "MUDAR", a) } else { self.chip(g, fx, fy, "A", "CONFIRMAR", a) } + 30.0 * s;
         let bx0 = fx - 10.0 * s;
-        fx += self.chip(g, fx, fy, "B", match self.page { Page::Main => "VOLTAR AO JOGO", Page::Options => "VOLTAR E SALVAR", Page::Disc => "VOLTAR" }, a);
+        fx += self.chip(g, fx, fy, "B", match self.page { Page::Main => "VOLTAR AO JOGO", Page::Continue => "ABRIR NORMALMENTE", Page::Options => "VOLTAR E SALVAR", Page::Disc => "VOLTAR" }, a);
         self.back_box = (bx0, fx + 10.0 * s, fy - 14.0 * s, fy + 48.0 * s);
         let p = ctx.session_s.max(0.0) as i64;
         let info = format!("SESSÃO {:02}:{:02}  ·  {}", p / 60, p % 60, self.core_name.to_uppercase());
