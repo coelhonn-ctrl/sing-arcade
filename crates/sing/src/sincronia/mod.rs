@@ -39,16 +39,12 @@ pub fn plataforma() -> &'static str {
 
 /// 0 iguais, 1 só o último número muda (ajuste), 2 versões diferentes de verdade.
 pub fn distancia(a: &str, b: &str) -> u8 {
-    let p = |v: &str| -> Vec<u32> { v.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() };
-    let (x, y) = (p(a), p(b));
-    if x == y { 0 } else if x.get(..2) == y.get(..2) { 1 } else { 2 }
+    let (x, y) = (crate::update::partes(a), crate::update::partes(b));
+    if x == y { 0 } else if x[..2] == y[..2] { 1 } else { 2 }
 }
 
-/// a é mais nova que b?
-pub fn mais_nova(a: &str, b: &str) -> bool {
-    let p = |v: &str| -> Vec<u32> { v.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() };
-    p(a) > p(b)
-}
+/// a é mais nova que b? (a mesma leitura de versão da atualização)
+pub use crate::update::mais_nova;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fase {
@@ -759,6 +755,14 @@ impl Sessao {
 mod tests {
     use super::*;
     use crate::library::Library;
+
+    #[test]
+    fn versoes() {
+        assert_eq!(distancia("0.6.1", "v0.6.1"), 0);
+        assert_eq!(distancia("0.6.1", "0.6.0"), 1);
+        assert_eq!(distancia("0.6.1", "0.5.9"), 2);
+        assert!(mais_nova("0.6.1", "0.6.0") && !mais_nova("0.6.0", "0.6.0"));
+    }
 
     fn esperar(s: &Sincronia, f: Fase) -> std::sync::MutexGuard<'_, Estado> {
         let t = Instant::now();

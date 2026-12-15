@@ -100,7 +100,8 @@ pub fn apagar_chave(data: &Path) { let _ = std::fs::remove_file(chave_arquivo(da
 
 // ---------------------------------------------------------------- versões
 
-fn partes(v: &str) -> [u32; 3] {
+/// "v0.6.1", "0.6.1-beta" → [0, 6, 1]; o que não for número conta como 0.
+pub(crate) fn partes(v: &str) -> [u32; 3] {
     let mut r = [0; 3];
     for (i, p) in v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).take(3).enumerate() {
         r[i] = p.parse().unwrap_or(0);
