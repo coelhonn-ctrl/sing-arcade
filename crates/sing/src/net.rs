@@ -43,17 +43,25 @@ pub struct NetState {
     pub ach_runs: AtomicU32,
     pub ach_msg: Mutex<String>,
     pub ach_busy: AtomicBool,
+    /// atualização do app: 0 nada, 1 conferindo, 2 baixando, 3 em dia, 4 instalada (Windows),
+    /// 5 pronta para instalar (Android/Sing OS), 6 erro, 7 sem chave, 8 Release sem arquivo daqui
+    pub upd_state: AtomicU32,
+    pub upd_progress: AtomicU32,
+    /// muda a cada conferência que terminou (a central mostra o aviso uma vez)
+    pub upd_runs: AtomicU32,
+    pub upd_msg: Mutex<String>,
+    pub upd_file: Mutex<Option<PathBuf>>,
     cancel: AtomicBool,
 }
 
-enum Job { Covers { sys: Option<usize>, force: bool }, Core(String), CoreAll(Vec<String>), Cheevos(PathBuf), Login(String, String, PathBuf) }
+enum Job { Covers { sys: Option<usize>, force: bool }, Core(String), CoreAll(Vec<String>), Cheevos(PathBuf), Login(String, String, PathBuf), Update(bool) }
 
 pub struct Net {
     pub st: Arc<NetState>,
     tx: Sender<Job>,
 }
 
-pub struct NetCtx { pub data: PathBuf, pub bundled: PathBuf, pub lib: Arc<Library> }
+pub struct NetCtx { pub data: PathBuf, pub bundled: PathBuf, pub user: PathBuf, pub lib: Arc<Library> }
 
 /// Caminho do núcleo instalado (o baixado tem prioridade: serve de atualização).
 /// Núcleos que o buildbot não publica para esta plataforma (não adianta oferecer download).
@@ -80,7 +88,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
         .timeout_global(Some(std::time::Duration::from_secs(120)))
-        .user_agent("Sing-Arcade/0.4")
+        .user_agent(concat!("Sing-Arcade/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -375,6 +383,27 @@ impl Net {
                         *st2.ach_msg.lock().unwrap() = m;
                         st2.ach_runs.fetch_add(1, Ordering::Release);
                     }
+                    Job::Update(force) => {
+                        use crate::update::Fim;
+                        st2.upd_state.store(1, Ordering::Release);
+                        st2.upd_progress.store(0, Ordering::Relaxed);
+                        let fim = crate::update::conferir(&a, &ctx.data, &ctx.user, &ctx.bundled, force, &st2.upd_progress, &st2.cancel);
+                        let (k, m) = match fim {
+                            Fim::Cedo => (0, String::new()),
+                            Fim::SemChave => (7, "Sem chave do GitHub: as atualizações estão desligadas".into()),
+                            Fim::EmDia => (3, format!("Sing Arcade {} é a mais nova", crate::update::VERSAO)),
+                            Fim::SemArquivo(v) => (8, format!("A versão {v} saiu, mas ainda sem pacote para este aparelho")),
+                            Fim::Instalada(v) => (4, format!("Sing Arcade {v} instalada. Vale na próxima vez que a central abrir")),
+                            Fim::Pronta(v, f) => {
+                                *st2.upd_file.lock().unwrap() = Some(f);
+                                (5, if cfg!(feature = "kms") { format!("Sing OS {v} baixado. Instala sozinho quando você ligar de novo") } else { format!("Sing Arcade {v} baixada. Toque em Instalar") })
+                            }
+                            Fim::Erro(e) => (6, format!("Atualização: {e}")),
+                        };
+                        st2.upd_state.store(k, Ordering::Release);
+                        *st2.upd_msg.lock().unwrap() = m;
+                        if k != 0 { st2.upd_runs.fetch_add(1, Ordering::Release); }
+                    }
                     Job::CoreAll(ids) => {
                         st2.core_state.store(1, Ordering::Release);
                         let (n, mut fails) = (ids.len(), 0);
@@ -421,6 +450,24 @@ impl Net {
     /// `pd` = pasta de dados do perfil em uso.
     pub fn cheevos(&self, pd: &Path) { let _ = self.tx.send(Job::Cheevos(pd.to_path_buf())); }
     pub fn login(&self, user: String, pass: String, pd: &Path) { let _ = self.tx.send(Job::Login(user, pass, pd.to_path_buf())); }
+    /// Confere o Release mais novo do GitHub (sozinho no máximo a cada poucas horas; `force` = agora).
+    pub fn update(&self, force: bool) {
+        if force { self.st.upd_state.store(1, Ordering::Release); }
+        // Sing OS: o Wi-Fi (adaptador USB) costuma conectar depois que a central abre. Sem rede
+        // ainda, uma thread pequena espera o DNS aparecer (até 10 min) e só então pede a conferência.
+        #[cfg(feature = "kms")]
+        if !force && !kms_tem_rede() {
+            let tx = self.tx.clone();
+            let _ = std::thread::Builder::new().name("espera-rede".into()).stack_size(64 * 1024).spawn(move || {
+                for _ in 0..40 {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    if kms_tem_rede() { let _ = tx.send(Job::Update(false)); return; }
+                }
+            });
+            return;
+        }
+        let _ = self.tx.send(Job::Update(force));
+    }
     pub fn cancel(&self) { self.st.cancel.store(true, Ordering::Relaxed); }
 }
 
@@ -451,6 +498,12 @@ fn cheevos_sync(ctx: &NetCtx, st: &NetState, pd: &Path) -> String {
     if rep.sent > 0 { parts.push(format!("{} conquista{} feita{} sem internet enviada{}", rep.sent, pl(rep.sent), pl(rep.sent), pl(rep.sent))); }
     if rep.pulled > 0 { parts.push(format!("{} conquista{} trazida{} da sua conta", rep.pulled, pl(rep.pulled), pl(rep.pulled))); }
     parts.join(" · ")
+}
+
+/// Sing OS: o iwd escreve o DNS em /run/resolv.conf quando o Wi-Fi conecta.
+#[cfg(feature = "kms")]
+fn kms_tem_rede() -> bool {
+    std::fs::read_to_string("/run/resolv.conf").is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("nameserver")))
 }
 
 fn pl(n: u32) -> &'static str { if n == 1 { "" } else { "s" } }

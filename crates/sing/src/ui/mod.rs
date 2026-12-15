@@ -57,6 +57,8 @@ struct Touch { down: bool, moved: bool, id: i32, x0: f32, y0: f32, x: f32, y: f3
 enum RowKind { Info, Action, Toggle, Choice }
 struct SRow { kind: RowKind, id: usize, label: String, value: String, help: String }
 
+/// `text_for` da janelinha de texto que pede a chave do GitHub.
+pub(super) const TEXT_CHAVE: usize = 1000;
 const SET_CATS: [&str; 6] = ["Biblioteca", "Núcleos", "Controles", "Jogo", "Conquistas", "Sobre"];
 
 pub struct Central {
@@ -111,7 +113,7 @@ pub struct Central {
     ach_banners: VecDeque<(String, String, u32, u8)>, ach_banner_t: f64, ach_from: Sc,
     // perfis
     profiles: Vec<crate::profiles::Profile>, prof: usize, pdata: PathBuf,
-    prof_sel: usize, prof_manage: bool, prof_edit: Option<usize>, prof_from: Sc, prof_btn: i32, text_for: usize, prof_start: bool,
+    prof_sel: usize, prof_manage: bool, prof_edit: Option<usize>, prof_from: Sc, prof_btn: i32, text_for: usize, prof_start: bool, upd_runs_seen: u32, upd_forced: bool,
     toast: String, toast_until: f64,
     tc: Touch, tc_target: Tg,
     hits: Vec<Hit>,
@@ -156,7 +158,10 @@ impl Central {
             Some(r) => { lib.apply_result(&r); crate::profiles::record(&pdata, &r); true }
             None => false,
         };
-        let net = Net::start(NetCtx { data: data.clone(), bundled: p.paths.bundled_cores.clone(), lib: lib.clone() });
+        let net = Net::start(NetCtx { data: data.clone(), bundled: p.paths.bundled_cores.clone(), user: p.user_dir(), lib: lib.clone() });
+        // atualização: apaga sobras da última troca e confere o GitHub (sozinho, no máximo a cada 6 h)
+        crate::update::limpar_sobras();
+        if std::env::var_os("SING_TESTE_LAYOUT").is_none() && std::env::var_os("SING_TESTE_TELA").is_none() { net.update(false); }
         let t = p.now();
         let mut c = Central {
             gfx: None, covers: Covers::new(), lib, net, dev: None,
@@ -181,7 +186,7 @@ impl Central {
             dlg_all: 0, dlg_all_sel: 0, all_asked: false,
             ach_list: Vec::new(), ach_filter: 0, ach_scroll: 0.0, ach_vel: 0.0, ach_sel: 0, ach_ver_seen: 0, ach_runs_seen: 0, ach_synced: false,
             ach_queue: 0, ach_user: None, ach_banners: VecDeque::new(), ach_banner_t: 0.0, ach_from: Sc::Home,
-            profiles: profs, prof, pdata, prof_sel: prof, prof_manage: false, prof_edit: None, prof_from: Sc::Home, prof_btn: -1, text_for: 0,
+            profiles: profs, prof, pdata, prof_sel: prof, prof_manage: false, prof_edit: None, prof_from: Sc::Home, prof_btn: -1, text_for: 0, upd_runs_seen: 0, upd_forced: false,
             prof_start: !back_from_game && std::env::var_os("SING_TESTE_LAYOUT").is_none(),
             toast: String::new(), toast_until: 0.0,
             tc: Touch::default(), tc_target: Tg::None, hits: Vec::with_capacity(400),
@@ -1007,6 +1012,27 @@ impl Central {
     }
 
     // ---------- CONFIGURAÇÕES ----------
+    /// Linhas de Configurações → Sobre que cuidam da atualização pelo GitHub.
+    fn update_rows(&mut self) {
+        let st = self.net.st.clone();
+        let tem = crate::update::chave(&self.data, &self.user).is_some();
+        let ajuda = if cfg!(feature = "kms") {
+            "Chave só leitura do GitHub no arquivo github.txt do cartão. Com Wi-Fi, o Sing OS baixa a versão nova e instala quando ligar de novo."
+        } else {
+            "Chave só leitura do GitHub (token fine-grained, só o repositório sing-arcade, Contents: read). Fica só neste aparelho."
+        };
+        self.srow(RowKind::Action, 50, "Atualizações automáticas", if tem { "ligadas" } else if cfg!(feature = "kms") { "sem chave" } else { "pôr a chave" }, ajuda);
+        let k = st.upd_state.load(Ordering::Acquire);
+        let v = match k {
+            1 | 2 => match st.upd_progress.load(Ordering::Relaxed) { 0 => "conferindo…".to_string(), n => format!("baixando {}%", n / 100) },
+            0 => String::new(),
+            _ => st.upd_msg.lock().unwrap().clone(),
+        };
+        if tem { self.srow(RowKind::Action, 51, "Procurar atualização agora", &v, "Sozinha, a central confere no máximo a cada 6 horas, sem atrapalhar nada."); }
+        if k == 5 && cfg!(target_os = "android") { self.srow(RowKind::Action, 52, "Instalar atualização", "", "Abre o instalador do Android. Instala por cima: jogos, saves e capas ficam."); }
+        if tem && !cfg!(feature = "kms") { self.srow(RowKind::Action, 53, "Apagar a chave", "", "Desliga as atualizações neste aparelho."); }
+    }
+
     fn srow(&mut self, kind: RowKind, id: usize, label: &str, value: &str, help: &str) {
         self.srows.push(SRow { kind, id, label: label.into(), value: value.into(), help: help.into() });
     }
@@ -1097,6 +1123,7 @@ impl Central {
                 self.srow(RowKind::Info, 0, "Memória da central agora", &mem, "Memória real deste processo. Durante o jogo, a central sai da memória e fica só o player.");
                 let os = if cfg!(target_os = "android") { "Android" } else if cfg!(windows) { "Windows" } else { "Linux" };
                 self.srow(RowKind::Info, 0, "Versão", &format!("Sing Arcade {VERSION} · {os} · Rust"), "");
+                self.update_rows();
                 if let Some(l) = std::fs::read_to_string(self.data.join("diagnostico.txt")).ok().and_then(|t| t.lines().last().map(String::from)) {
                     let f: Vec<&str> = l.splitn(3, '\t').collect();
                     if f.len() == 3 { self.srow(RowKind::Info, 0, "Último fechamento inesperado", f[0], &format!("{} · {}", f[1], f[2])); }
@@ -1166,6 +1193,13 @@ impl Central {
             40 => { p.ask_login(); }
             41 => { self.net.cheevos(&self.pdata); self.show_toast("Sincronizando conquistas…", 2.0); }
             42 => self.open_achievements(),
+            50 => {
+                if cfg!(feature = "kms") { self.show_toast("Escreva a chave no arquivo github.txt do cartão (partição SING_DADOS)", 4.0); }
+                else { self.text_for = TEXT_CHAVE; p.ask_text("Chave do GitHub (só leitura)", ""); }
+            }
+            51 => { self.upd_forced = true; self.net.update(true); self.show_toast("Procurando atualização…", 2.0); }
+            52 => if let Some(f) = self.net.st.upd_file.lock().unwrap().clone() { p.install_update(&f.to_string_lossy()); },
+            53 => { crate::update::apagar_chave(&self.data); self.show_toast("Chave apagada: atualizações desligadas", 2.5); }
             43 => { crate::cheevos::logout(&self.pdata); self.ach_refresh(); self.show_toast("Você saiu da conta", 2.0); }
             5 => {
                 let m = self.missing_cores();
@@ -1923,6 +1957,20 @@ impl Screen for Central {
             }
         }
         let st = self.net.st.clone();
+        let ur = st.upd_runs.load(Ordering::Acquire);
+        if ur != self.upd_runs_seen {
+            self.upd_runs_seen = ur;
+            let k = st.upd_state.load(Ordering::Acquire);
+            let m = st.upd_msg.lock().unwrap().clone();
+            // sozinho só fala do que importa; quando a pessoa pediu, conta tudo
+            if self.upd_forced || matches!(k, 4 | 5) { self.show_toast(&m, 5.0); }
+            self.upd_forced = false;
+            // Android: abre o instalador do sistema, que pede a confirmação
+            if k == 5 && cfg!(target_os = "android") {
+                if let Some(f) = st.upd_file.lock().unwrap().clone() { p.install_update(&f.to_string_lossy()); }
+            }
+        }
+        if matches!(st.upd_state.load(Ordering::Acquire), 1 | 2) && self.screen == Sc::Settings { self.wake(0.5); }
         let ar = st.ach_runs.load(Ordering::Acquire);
         if ar != self.ach_runs_seen {
             self.ach_runs_seen = ar;

@@ -218,6 +218,11 @@ impl Central {
                 Some(i) => { self.prof_sel = i; self.set_accent(self.profiles[i].color); self.show_toast(&format!("Perfil {} criado", self.profiles[i].name), 2.5); }
                 None => self.show_toast("Não deu para criar (nome vazio ou já tem 6 perfis)", 3.0),
             },
+            TEXT_CHAVE => {
+                if t.trim().is_empty() {}
+                else if crate::update::guardar_chave(&self.data, &t) { self.net.update(true); self.upd_forced = true; self.show_toast("Chave guardada. Procurando atualização…", 2.5); }
+                else { self.show_toast("Isso não parece uma chave do GitHub (começa com github_pat_)", 4.0); }
+            }
             k if k >= 2 => {
                 let i = k - 2;
                 if let Some(pr) = self.profiles.get_mut(i) { pr.name = t.chars().take(20).collect(); }

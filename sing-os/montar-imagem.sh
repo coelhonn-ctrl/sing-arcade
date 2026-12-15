@@ -8,6 +8,9 @@
 #
 # uso: montar-imagem.sh <original|clone> <saida.img> <pasta-com-binarios-aarch64>
 #   a pasta precisa ter sing-init e sing-arcade compilados para aarch64.
+#   ATUALIZACAO=arquivo.tar também gera o pacote de atualização (KERNEL + SYSTEM com md5) que o
+#   initramfs aplica a partir de /storage/.update; é o asset *-singos-atualizacao.tar do Release.
+#   VERSAO=x.y.z (padrão: a do Cargo.toml) vai no os-release.
 # precisa de: curl zstd tar squashfs-tools dosfstools mtools exfatprogs u-boot-tools fdisk kmod
 set -euo pipefail
 
@@ -15,6 +18,7 @@ VARIANTE=${1:?original ou clone}
 SAIDA=${2:?arquivo .img de saída}
 BIN=${3:?pasta com sing-init e sing-arcade aarch64}
 AQUI=$(cd "$(dirname "$0")" && pwd)
+VERSAO=${VERSAO:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$AQUI/../Cargo.toml" | head -1)}
 TRAB=${TRAB:-$PWD/sing-os-trabalho}
 REPO=${REPO:-https://github.com/archr-linux/archr-repo/releases/download/repo-stable}
 NUCLEOS=${NUCLEOS:-$AQUI/nucleos-r36s.txt}
@@ -92,8 +96,9 @@ printf '#!/bin/sh\nexit 0\n' > usr/sbin/kernel-overlays-setup && chmod 755 usr/s
 cat > etc/os-release <<EOF
 NAME="SingOS"
 ID=singos
-PRETTY_NAME="Sing OS (R36S, $VARIANTE)"
-VERSION_ID=0.1
+PRETTY_NAME="Sing OS (R36S)"
+VERSION_ID=$VERSAO
+VERSION="$VERSAO"
 EOF
 # ------------------------------------------------------------ ports
 # os ports esperam /roms/ports (como ArkOS/ROCKNIX/Arch R); aqui é a pasta roms do cartão
@@ -239,3 +244,13 @@ dd if=dados.img of="$SAIDA" bs=1M seek=$((16 + TAM_BOOT_MB)) conv=notrunc status
 rm -f boot.fat dados.img
 ls -la "$SAIDA"
 echo "pronto: $SAIDA"
+# pacote de atualização: o mesmo KERNEL/SYSTEM, no formato que o initramfs do Arch R aceita
+# (<pasta>/target/{KERNEL,SYSTEM}{,.md5}); igual para original e clone (u-boot e dtbs não mudam)
+if [ -n "${ATUALIZACAO:-}" ]; then
+  U=$TRAB/atualizacao; rm -rf "$U"; mkdir -p "$U/SingOS-$VERSAO/target"
+  cp "$B/KERNEL" "$B/SYSTEM" "$U/SingOS-$VERSAO/target/"
+  ( cd "$U/SingOS-$VERSAO" && for f in KERNEL SYSTEM; do echo "$(md5sum < target/$f | cut -d' ' -f1)  target/$f" > target/$f.md5; done )
+  tar -C "$U" -cf "$ATUALIZACAO" "SingOS-$VERSAO"
+  rm -rf "$U"
+  ls -la "$ATUALIZACAO"
+fi

@@ -201,6 +201,8 @@ impl Plat {
         let _ = std::fs::remove_file(p);
         r
     }
+    /// Só o Android precisa: no PC a troca é feita direto pela atualização.
+    pub fn install_update(&mut self, _path: &str) {}
     pub fn open_url(&self, url: &str) {
         #[cfg(windows)]
         let _ = std::process::Command::new("explorer").arg(url).spawn();
