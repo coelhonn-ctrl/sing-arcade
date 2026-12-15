@@ -61,8 +61,7 @@ impl Options {
         for o in self.list.iter().filter(|o| o.user_set) {
             out += &format!("{} = \"{}\"\n", o.key, o.value());
         }
-        if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
-        let _ = std::fs::write(file, out);
+        let _ = crate::gravar_atomico(file, out.as_bytes());
     }
 
     pub fn add_forced(&mut self, kv: &str) {

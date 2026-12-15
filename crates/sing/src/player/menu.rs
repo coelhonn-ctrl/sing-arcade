@@ -67,6 +67,8 @@ pub struct Menu {
     pub autosave: Option<bool>,
     /// quando foi o salvamento automático oferecido ao abrir ("HOJE 14:32")
     pub auto_when: String,
+    /// espaço ocupado à espera do segundo aperto para ser substituído (espaço, até quando)
+    trocar: Option<(i32, f64)>,
 }
 
 fn trap(g: &mut Gfx, y0: f32, y1: f32, xl0: f32, xr0: f32, xl1: f32, xr1: f32, rgb: u32, a: f32) {
@@ -80,7 +82,7 @@ impl Menu {
         Menu { open: false, closing: false, t_open: 0.0, page: Page::Main, sel: 0, scroll: 0, sel_y: 0.0, slot: 0, toast: String::new(),
             toast_until: 0.0, toast_len: 2.5, accent, title: title.into(), console: console.into(), core_name: core_name.into(), items: Vec::new(),
             last_t: 0.0, held_dir: 0, held_rep: 0.0, axis_last: [0; 2], rows: Vec::new(), max_rows_last: 3, panel_right: 0.0,
-            back_box: (0.0, 0.0, 0.0, 0.0), drag: None, s: 1.0, insets: [0.0; 4], touch_size: None, autosave: None, auto_when: String::new() }
+            back_box: (0.0, 0.0, 0.0, 0.0), drag: None, s: 1.0, insets: [0.0; 4], touch_size: None, autosave: None, auto_when: String::new(), trocar: None }
     }
 
     pub fn is_active(&self, now: f64) -> bool { self.open || (now < self.toast_until && !self.toast.is_empty()) }
@@ -139,7 +141,16 @@ impl Menu {
         match self.page {
             Page::Main => match self.items[self.sel] {
                 Item::Resume => { self.close(now); Action::Close }
-                Item::Save => Action::Save(self.slot),
+                Item::Save => {
+                    // espaço com estado: um aperto só não apaga o que estava lá
+                    let ok = self.trocar.take().is_some_and(|(s, ate)| s == self.slot && now < ate);
+                    if ctx.slot_exists[self.slot as usize] && !ok {
+                        self.trocar = Some((self.slot, now + 3.0));
+                        self.toast(&format!("O espaço {} já tem um estado. Aperte de novo para substituir", self.slot + 1), 3.0, now);
+                        return Action::None;
+                    }
+                    Action::Save(self.slot)
+                }
                 Item::Load => {
                     if !ctx.slot_exists[self.slot as usize] { self.toast("Esse espaço está vazio", 2.0, now); return Action::None; }
                     Action::Load(self.slot)

@@ -50,7 +50,11 @@ pub fn load_account(data: &Path) -> Option<Account> {
 pub fn save_account(data: &Path, a: &Account) {
     let d = dir(data);
     let _ = std::fs::create_dir_all(&d);
-    let _ = std::fs::write(d.join("conta.txt"), format!("{}\n{}\n", a.user, a.token));
+    let f = d.join("conta.txt");
+    let _ = sing_libretro::gravar_atomico(&f, format!("{}\n{}\n", a.user, a.token).as_bytes());
+    // o token dá acesso à conta: só este usuário do sistema lê
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)); }
 }
 
 /// Sai da conta. As regras guardadas e o que ainda não foi enviado ficam (voltam a subir no próximo login).
@@ -126,8 +130,7 @@ pub fn append_unlock(data: &Path, u: &Unlock) {
 fn save_unlocks(data: &Path, v: &[Unlock]) {
     let mut s = String::new();
     for u in v { s += &format!("{}\t{}\t{}\t{}\n", u.key, u.id, u.when, if u.synced { 1 } else { 0 }); }
-    let tmp = unlocks_file(data).with_extension("tmp");
-    if std::fs::write(&tmp, s).is_ok() { let _ = std::fs::rename(tmp, unlocks_file(data)); }
+    let _ = sing_libretro::gravar_atomico(&unlocks_file(data), s.as_bytes());
 }
 
 // ---------- hash do jogo ----------

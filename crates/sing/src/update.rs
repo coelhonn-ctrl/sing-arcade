@@ -88,7 +88,7 @@ pub fn chave(data: &Path, user: &Path) -> Option<String> {
 pub fn guardar_chave(data: &Path, txt: &str) -> bool {
     let Some(c) = achar_chave(txt) else { return false };
     let f = chave_arquivo(data);
-    let ok = std::fs::write(&f, format!("{c}\n")).is_ok();
+    let ok = sing_libretro::gravar_atomico(&f, format!("{c}\n").as_bytes()).is_ok();
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)); }
     // chave nova: confere na próxima vez sem esperar o intervalo
@@ -206,7 +206,10 @@ pub fn instalar(a: &ureq::Agent, data: &Path, user: &Path, of: &Oferta, progress
     let _ = std::fs::create_dir_all(&dir);
     // Sing OS: o initramfs aplica qualquer .tar da pasta; o nome final só aparece completo e conferido
     let final_ = if cfg!(feature = "kms") { dir.join(format!("SingOS-{}.tar", of.ver)) } else { dir.join(&of.nome) };
-    if !(final_.is_file() && std::fs::metadata(&final_).map(|m| m.len()).unwrap_or(0) == of.tam) {
+    // arquivo de outra tentativa só vale se o tamanho e o SHA-256 baterem (antes bastava o tamanho)
+    let pronto = final_.is_file() && std::fs::metadata(&final_).map(|m| m.len()).unwrap_or(0) == of.tam
+        && of.digest.as_deref().is_none_or(|d| crate::sincronia::itens::sha_arquivo(&final_).map(|h| h.iter().map(|b| format!("{b:02x}")).collect::<String>()).as_deref() == Some(d));
+    if !pronto {
         if let Err(e) = baixar(a, &of.url, chave.as_deref(), &dir.join("baixando.part"), &final_, of.tam, of.digest.as_deref(), progresso, cancelar) { return Fim::Erro(e); }
     }
     aplicar(&of.ver, &final_, &dir)
@@ -308,11 +311,17 @@ fn aplicar(ver: &str, arq: &Path, dir: &Path) -> Fim {
 
 /// Extrai o .zip por cima da pasta do app. Arquivo que já existe é renomeado para `.old` antes
 /// (o Windows deixa renomear um .exe/.dll em uso, mas não sobrescrever); `limpar_sobras` apaga depois.
+/// Em duas fases: 1) extrai tudo como `.novo` (nada do app muda; falta de espaço aqui não estraga
+/// nada); 2) troca arquivo por arquivo. Se uma troca falhar, desfaz as que já foram: o app nunca
+/// fica metade numa versão e metade na outra.
 fn trocar_arquivos(zip: &Path, pasta: &Path) -> Result<(), String> {
     let f = std::fs::File::open(zip).map_err(|_| "atualização sumiu".to_string())?;
     let mut za = zip::ZipArchive::new(f).map_err(|_| "atualização com defeito".to_string())?;
+    let nome_com = |p: &Path, fim: &str| p.with_file_name(format!("{}.{fim}", p.file_name().unwrap_or_default().to_string_lossy()));
+    let mut novos: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new(); // (destino, .novo, caminho no pacote)
+    let limpar = |v: &[(PathBuf, PathBuf, PathBuf)]| for (_, n, _) in v { let _ = std::fs::remove_file(n); };
     for i in 0..za.len() {
-        let mut e = za.by_index(i).map_err(|_| "atualização com defeito".to_string())?;
+        let mut e = match za.by_index(i) { Ok(e) => e, Err(_) => { limpar(&novos); return Err("atualização com defeito".into()); } };
         let Some(rel) = e.enclosed_name() else { continue };
         // os pacotes trazem tudo dentro de "Sing Arcade/"
         let rel: PathBuf = rel.components().skip(1).collect();
@@ -320,16 +329,34 @@ fn trocar_arquivos(zip: &Path, pasta: &Path) -> Result<(), String> {
         let dest = pasta.join(&rel);
         if e.is_dir() { let _ = std::fs::create_dir_all(&dest); continue; }
         if let Some(p) = dest.parent() { let _ = std::fs::create_dir_all(p); }
-        let novo = dest.with_file_name(format!("{}.novo", dest.file_name().unwrap_or_default().to_string_lossy()));
-        let mut out = std::fs::File::create(&novo).map_err(|_| "a pasta do app não aceita gravação (está em Arquivos de Programas?)".to_string())?;
-        std::io::copy(&mut e, &mut out).map_err(|_| "sem espaço para atualizar".to_string())?;
-        drop(out);
+        let novo = nome_com(&dest, "novo");
+        let r = std::fs::File::create(&novo).map_err(|_| "a pasta do app não aceita gravação (está em Arquivos de Programas?)".to_string())
+            .and_then(|mut out| std::io::copy(&mut e, &mut out).and_then(|_| out.sync_all()).map_err(|_| "sem espaço para atualizar".to_string()));
+        novos.push((dest, novo, rel));
+        if let Err(m) = r { limpar(&novos); return Err(m); }
+    }
+    let mut feitos: Vec<(PathBuf, Option<PathBuf>)> = Vec::new(); // (destino, .old guardado)
+    let desfazer = |feitos: &[(PathBuf, Option<PathBuf>)]| for (dest, velho) in feitos.iter().rev() {
+        let _ = std::fs::remove_file(dest);
+        if let Some(v) = velho { let _ = std::fs::rename(v, dest); }
+    };
+    for (k, (dest, novo, rel)) in novos.iter().enumerate() {
+        let mut velho = None;
         if dest.exists() {
-            let velho = dest.with_file_name(format!("{}.old", dest.file_name().unwrap_or_default().to_string_lossy()));
-            let _ = std::fs::remove_file(&velho);
-            if std::fs::rename(&dest, &velho).is_err() { let _ = std::fs::remove_file(&novo); return Err(format!("{} está em uso", rel.display())); }
+            let v = nome_com(dest, "old");
+            let _ = std::fs::remove_file(&v);
+            if std::fs::rename(dest, &v).is_err() {
+                desfazer(&feitos); limpar(&novos[k..]);
+                return Err(format!("{} está em uso; nada foi trocado", rel.display()));
+            }
+            velho = Some(v);
         }
-        std::fs::rename(&novo, &dest).map_err(|_| format!("não deu para trocar {}", rel.display()))?;
+        if std::fs::rename(novo, dest).is_err() {
+            if let Some(v) = &velho { let _ = std::fs::rename(v, dest); }
+            desfazer(&feitos); limpar(&novos[k..]);
+            return Err(format!("não deu para trocar {}; nada foi trocado", rel.display()));
+        }
+        feitos.push((dest.clone(), velho));
     }
     Ok(())
 }
@@ -400,6 +427,33 @@ mod tests {
             }
             _ => panic!("esperava Disponivel"),
         }
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Uma troca falha no meio (o arquivo não sai do lugar, como um .dll travado no Windows):
+    /// a que já tinha sido feita é desfeita e o app fica inteiro na versão antiga.
+    #[test]
+    fn troca_falha_e_desfaz() {
+        let t = std::env::temp_dir().join(format!("sing-upd-falha-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("app/mesa")).unwrap();
+        std::fs::write(t.join("app/sing-arcade.exe"), b"velho").unwrap();
+        std::fs::write(t.join("app/mesa/opengl32.dll"), b"velho").unwrap();
+        // no lugar do .old há uma pasta com coisa dentro: o rename do segundo arquivo falha
+        std::fs::create_dir_all(t.join("app/mesa/opengl32.dll.old/x")).unwrap();
+        let z = t.join("a.zip");
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&z).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            w.start_file("Sing Arcade/sing-arcade.exe", o).unwrap(); w.write_all(b"novo").unwrap();
+            w.start_file("Sing Arcade/mesa/opengl32.dll", o).unwrap(); w.write_all(b"novo").unwrap();
+            w.finish().unwrap();
+        }
+        let r = trocar_arquivos(&z, &t.join("app"));
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(t.join("app/sing-arcade.exe")).unwrap(), b"velho", "ficou meio atualizado");
+        assert_eq!(std::fs::read(t.join("app/mesa/opengl32.dll")).unwrap(), b"velho");
+        assert!(!t.join("app/sing-arcade.exe.novo").exists() && !t.join("app/mesa/opengl32.dll.novo").exists());
         let _ = std::fs::remove_dir_all(&t);
     }
 

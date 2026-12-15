@@ -248,7 +248,8 @@ fn anuncio(st: &Mutex<Estado>, b: &[u8], de: SocketAddr, id: u64) {
     // o mesmo aparelho pode chegar por dois caminhos (rede e o próprio computador): fica um, o da rede
     match s.vizinhos.iter_mut().find(|x| x.id == v.id) {
         Some(x) => { let manter = !x.end.ip().is_loopback() && end.ip().is_loopback(); let e0 = x.end; *x = v; if manter { x.end = e0; } }
-        None => s.vizinhos.push(v),
+        // anúncios falsos em massa não enchem a memória nem a tela
+        None => if s.vizinhos.len() < 16 { s.vizinhos.push(v) },
     }
 }
 
@@ -284,6 +285,12 @@ struct Sessao {
     local_ok: bool,
     remoto_ok: bool,
     pareado: bool,
+    /// plano aceito pelos dois: só daí em diante passam arquivos
+    aceito: bool,
+    /// este aparelho é a origem dos arquivos (vale depois de `aceito`)
+    mando: bool,
+    /// a lista do que vai chegar já veio (só uma por sessão)
+    manifesto_ok: bool,
     jogos: Vec<Jogo>,
     plano: Option<Plano>,
     // lado que manda
@@ -303,6 +310,9 @@ fn txt(v: &[u8]) -> String { String::from_utf8_lossy(v).into_owned() }
 
 impl Sessao {
     fn nova(mut s: TcpStream, ini: bool, nome: &str, lugar: Lugar, st: Arc<Mutex<Estado>>, parar: Arc<AtomicBool>, cancelar: Arc<AtomicBool>, fim: Arc<AtomicBool>) -> Result<Sessao, String> {
+        // no Windows (e nos BSD) a conexão aceita herda o "não bloqueante" de quem escuta: sem isto,
+        // ler fica girando a CPU e mandar um pedaço grande falha com WouldBlock no meio
+        s.set_nonblocking(false).map_err(|e| format!("Não deu para preparar a conexão: {e}"))?;
         let _ = s.set_nodelay(true);
         let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
         let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
@@ -341,7 +351,7 @@ impl Sessao {
         });
         let antes = lugar.user.join(itens::ANTES).join(format!("{}", crate::library::now()));
         Ok(Sessao {
-            s, envio: p.envio, rxm, ini, lugar, st, parar, cancelar, local_ok: false, remoto_ok: false, pareado: false, jogos: Vec::new(), plano: None,
+            s, envio: p.envio, rxm, ini, lugar, st, parar, cancelar, local_ok: false, remoto_ok: false, pareado: false, aceito: false, mando: false, manifesto_ok: false, jogos: Vec::new(), plano: None,
             itens: Vec::new(), chegando: Vec::new(), destinos: HashMap::new(), cur: None, especiais: Vec::new(), falhou: HashMap::new(), tentativas: 0,
             ult_dado: Instant::now(), antes,
         })
@@ -395,12 +405,12 @@ impl Sessao {
                 let _ = self.mandar(b'X', "Os códigos não eram iguais na outra tela.".as_bytes());
                 return Err("Pareamento cancelado: os códigos não eram iguais. Se não foi engano, alguém pode estar tentando se passar pelo outro aparelho.".into());
             }
-            Cmd::Plano(p) if self.ini && self.pareado => {
+            Cmd::Plano(p) if self.ini && self.pareado && !self.aceito && self.mesmo_proto() => {
                 self.mandar(b'P', p.json().as_bytes())?;
                 { let mut e = self.e(); e.plano = Some(p.clone()); e.fase = Fase::Proposta; e.msg.clear(); }
                 self.plano = Some(p);
             }
-            Cmd::Responder(sim) if !self.ini && self.plano.is_some() => {
+            Cmd::Responder(sim) if !self.ini && self.plano.is_some() && !self.aceito => {
                 if !sim {
                     self.mandar(b'Y', b"")?;
                     self.plano = None;
@@ -438,9 +448,33 @@ impl Sessao {
         Ok(())
     }
 
+    /// Os dois falam o mesmo formato de mensagens? Se não, só K, X e U (pedir atualização) valem.
+    fn mesmo_proto(&self) -> bool { self.e().outro.proto == PROTO }
+
+    /// Cada mensagem só vale na hora certa: um aparelho pareado não consegue mandar arquivo sem o
+    /// plano aceito, nem mandar quando o combinado era trazer, nem pular etapas.
+    fn na_hora(&self, t: u8) -> bool {
+        if matches!(t, b'K' | b'X' | b'U') { return true; }
+        if !self.pareado { return false; }
+        let recebe = self.aceito && !self.mando;
+        match t {
+            b'H' | b'G' => !self.aceito,
+            b'P' => !self.ini && !self.aceito && self.plano.is_none() && self.mesmo_proto(),
+            b'Y' | b'A' => self.ini && !self.aceito && self.plano.is_some(),
+            b'M' => recebe && !self.manifesto_ok,
+            b'D' | b'E' | b'F' => recebe && self.manifesto_ok,
+            b'N' | b'R' => self.aceito && self.mando,
+            _ => false,
+        }
+    }
+
     fn mensagem(&mut self, m: Vec<u8>) -> Result<bool, String> {
         let Some((&t, corpo)) = m.split_first() else { return Ok(false) };
-        if !self.pareado && !matches!(t, b'K' | b'X' | b'U') { return Ok(false); }
+        if !self.na_hora(t) {
+            if !self.pareado { return Ok(false); }
+            let _ = self.mandar(b'X', "Mensagem fora de ordem: a sincronização foi interrompida por segurança.".as_bytes());
+            return Err(format!("O outro aparelho mandou algo fora do combinado ({}). Por segurança, a sincronização parou.", t as char));
+        }
         match t {
             b'K' => { self.remoto_ok = true; if self.local_ok && !self.pareado { self.pareou()?; } }
             b'X' => return Err(if corpo.is_empty() { "O outro aparelho cancelou.".into() } else { txt(corpo) }),
@@ -489,6 +523,8 @@ impl Sessao {
 
     /// Plano aceito. `mando`: este aparelho é a origem.
     fn comecar(&mut self, mando: bool) -> Result<(), String> {
+        self.aceito = true;
+        self.mando = mando;
         { let mut e = self.e(); e.mando = mando; e.fase = Fase::Preparando; e.inicio = Some(Instant::now()); e.resumo.recebeu = !mando; }
         if !mando { return Ok(()); }
         let p = self.plano.clone().ok_or("sem plano")?;
@@ -508,7 +544,15 @@ impl Sessao {
 
     // ---------- quem recebe ----------
     fn recebeu_manifesto(&mut self, corpo: &[u8]) -> Result<(), String> {
-        self.chegando = itens::ler_manifesto(&txt(corpo));
+        self.manifesto_ok = true;
+        let plano = self.plano.clone().ok_or("sem plano")?;
+        let mesma = self.e().outro.plat == plataforma();
+        let mut recusados = 0u32;
+        self.chegando = itens::ler_manifesto(&txt(corpo)).into_iter().map(|c| {
+            let c = c?;
+            if itens::permitido(&c, &plano, mesma) { Some(c) } else { recusados += 1; None }
+        }).collect();
+        if recusados > 0 { self.e().resumo.fora_itens += recusados; }
         let pastas = itens::pastas_rom(&self.lugar.rom_dir());
         let mut falta = String::new();
         let (mut total, mut n, mut iguais) = (0u64, 0u32, 0u32);
@@ -883,6 +927,144 @@ mod tests {
         drop(b);
         let _ = std::fs::remove_dir_all(&da);
         let _ = std::fs::remove_dir_all(&db);
+    }
+}
+
+#[cfg(test)]
+mod teste_intruso {
+    //! Um aparelho pareado que não segue o combinado (versão modificada, defeito, alguém mal-intencionado
+    //! que conseguiu o código) não pode gravar nada além do que a pessoa aceitou.
+    use super::*;
+    use crate::library::Library;
+
+    struct Intruso { s: TcpStream, p: Pareado, parar: AtomicBool }
+    impl Intruso {
+        fn mandar(&mut self, t: u8, corpo: &[u8]) {
+            let mut v = vec![t];
+            v.extend_from_slice(corpo);
+            self.p.envio.fechar(&mut v).unwrap();
+            let _ = canal::escrever_quadro(&mut self.s, &v);
+        }
+        fn ler(&mut self) -> Option<Vec<u8>> {
+            let q = canal::ler_quadro(&mut self.s, canal::MAX_QUADRO + 64, &self.parar, Duration::from_secs(3)).ok()?;
+            self.p.recebe.abrir(q).ok()
+        }
+    }
+
+    fn vitima(nome: &str, porta: &str) -> (PathBuf, Lugar, Sincronia, Intruso) {
+        std::env::set_var("SING_SINC_PORTA", porta);
+        let d = std::env::temp_dir().join(format!("sing-intruso-{}-{nome}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("ROMs")).unwrap();
+        std::fs::write(d.join("central.cfg"), format!("rom_dir={}\n", d.join("ROMs").display())).unwrap();
+        let lib = Library::new(&d);
+        lib.load(&d);
+        let l = Lugar { data: d.clone(), user: d.clone(), perfil: crate::profiles::MAIN.into(), lib };
+        let v = Sincronia::abrir("Vítima".into(), l.clone());
+        std::thread::sleep(Duration::from_millis(250));
+        let porta = v.st.lock().unwrap().porta;
+        let mut s = TcpStream::connect(("127.0.0.1", porta)).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let parar = AtomicBool::new(false);
+        let ola = format!("SING\t{PROTO}\t{VERSAO}\t{}\tIntruso", plataforma());
+        let p = canal::parear_conectando(&mut s, &ola, &parar).unwrap();
+        let mut i = Intruso { s, p, parar };
+        let t = Instant::now();
+        while v.st.lock().unwrap().fase != Fase::Codigo { assert!(t.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(10)); }
+        // a pessoa confere o código (o intruso tem o mesmo) e confirma
+        v.cmd(Cmd::Confirmar(true));
+        i.mandar(b'K', b"");
+        let t = Instant::now();
+        while v.st.lock().unwrap().fase != Fase::Pronto { assert!(t.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(10)); }
+        while i.ler().is_some_and(|m| m[0] != b'G') {}
+        (d, l, v, i)
+    }
+
+    fn esperar_erro(v: &Sincronia) -> String {
+        let t = Instant::now();
+        loop {
+            { let e = v.st.lock().unwrap(); if e.fase == Fase::Erro { return e.msg.clone(); } }
+            assert!(t.elapsed() < Duration::from_secs(5), "esperava erro");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn arquivo(rel: &str, tipo: &str, conteudo: &[u8]) -> (String, Vec<u8>) {
+        let h: String = <sha2::Sha256 as sha2::Digest>::digest(conteudo).iter().map(|b| format!("{b:02x}")).collect();
+        (format!("{tipo}\t{rel}\t{}\t0\t{h}\n", conteudo.len()), h.into_bytes())
+    }
+
+    fn mandar_arquivo(i: &mut Intruso, idx: u32, conteudo: &[u8]) {
+        let mut d = idx.to_be_bytes().to_vec(); d.extend_from_slice(conteudo);
+        i.mandar(b'D', &d);
+        let mut e = idx.to_be_bytes().to_vec(); e.extend_from_slice(&<sha2::Sha256 as sha2::Digest>::digest(conteudo));
+        i.mandar(b'E', &e);
+    }
+
+    /// Sem plano aceito: empurrar arquivo derruba a sessão e nada é gravado.
+    #[test]
+    fn sem_plano_nao_grava() {
+        let (d, _l, v, mut i) = vitima("semplano", "47740");
+        let (m, _) = arquivo("nucleos/snes9x_libretro.so", "dados", b"codigo malicioso");
+        i.mandar(b'M', m.as_bytes());
+        mandar_arquivo(&mut i, 0, b"codigo malicioso");
+        i.mandar(b'F', b"");
+        let msg = esperar_erro(&v);
+        assert!(msg.contains("fora do combinado"), "{msg}");
+        assert!(!d.join("nucleos").exists());
+        drop(v);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Plano "trazer daqui uma plataforma" aceito, mas o outro manda arquivos para cá: recusado.
+    #[test]
+    fn trazer_nao_vira_mandar() {
+        let (d, _l, v, mut i) = vitima("trazer", "47750");
+        i.mandar(b'P', Plano { enviar: false, modo: itens::Modo::Plataforma, sistema: "snes".into(), jogos: vec![], saves: false }.json().as_bytes());
+        let t = Instant::now();
+        while v.st.lock().unwrap().fase != Fase::Proposta { assert!(t.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(10)); }
+        v.cmd(Cmd::Responder(true));
+        std::thread::sleep(Duration::from_millis(200));
+        let (m, _) = arquivo("conquistas/conta.txt", "dados", b"outra\nconta\n");
+        i.mandar(b'M', m.as_bytes());
+        let msg = esperar_erro(&v);
+        assert!(msg.contains("fora do combinado"), "{msg}");
+        assert!(!d.join("conquistas").exists());
+        drop(v);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Plano "mandar uma plataforma (snes)": o outro tenta enfiar núcleo, configuração, Wi-Fi e jogo de
+    /// outro console. Só o jogo de Super NES entra.
+    #[test]
+    fn so_o_combinado_entra() {
+        let (d, _l, v, mut i) = vitima("combinado", "47760");
+        i.mandar(b'P', Plano { enviar: true, modo: itens::Modo::Plataforma, sistema: "snes".into(), jogos: vec![], saves: false }.json().as_bytes());
+        let t = Instant::now();
+        while v.st.lock().unwrap().fase != Fase::Proposta { assert!(t.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(10)); }
+        v.cmd(Cmd::Responder(true));
+        while i.ler().is_some_and(|m| m[0] != b'A') {}
+        let itens: [(&str, &str, &[u8]); 5] = [
+            ("snes/Jogo.sfc", "rom", b"rom de snes"),
+            ("nucleos/snes9x_libretro.so", "dados", b"codigo"),
+            ("central.cfg", "cfg", b"touch_size=9999\n"),
+            ("wifi", "wifi", b"Rede\tsenha\n"),
+            ("psx/Outro.cue", "rom", b"cue"),
+        ];
+        let m: String = itens.iter().map(|(r, t, c)| arquivo(r, t, c).0).collect();
+        i.mandar(b'M', m.as_bytes());
+        // a vítima pede só o que aceitou
+        let n = loop { let q = i.ler().expect("pedido"); if q[0] == b'N' { break txt(&q[1..]); } };
+        let pedidos: Vec<&str> = n.lines().map(|l| l.split('\t').next().unwrap()).collect();
+        assert_eq!(pedidos, vec!["0"], "pediu {n:?}");
+        for (k, (_, _, c)) in itens.iter().enumerate() { mandar_arquivo(&mut i, k as u32, c); }
+        let msg = esperar_erro(&v);
+        assert!(msg.contains("fora do combinado") || msg.contains("não foi pedido"), "{msg}");
+        assert!(!d.join("nucleos").exists());
+        assert!(!std::fs::read_to_string(d.join("central.cfg")).unwrap().contains("9999"));
+        assert_eq!(std::fs::read(d.join("ROMs/snes/Jogo.sfc")).unwrap(), b"rom de snes");
+        drop(v);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 

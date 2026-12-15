@@ -548,8 +548,55 @@ impl ApplicationHandler for Runner {
     }
 }
 
+/// Variável que o vigia põe no processo do jogo (aí quem reabre a central é o vigia).
+const VIGIADO: &str = "SING_VIGIADO";
+
+/// Vigia do jogo (processo mínimo, sem janela nem GL): abre o jogo, espera e reabre a central.
+/// Sem ele, um núcleo que trava (erro de memória, falta de BIOS que derruba o emulador) deixava a
+/// pessoa sem nada na tela, sem a central e sem saber o que houve. Com ele, a central volta e mostra
+/// o motivo, que também fica em diagnostico.txt.
+fn vigiar(args: &[String]) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sing-arcade"));
+    let resultado = dirs().data.join("ultimo-jogo.json");
+    let _ = std::fs::remove_file(&resultado);
+    let fim = std::process::Command::new(&exe).arg("--jogo").args(args).env(VIGIADO, "1").status();
+    if !resultado.is_file() {
+        let rom = args.iter().position(|a| a == "--rom").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+        let como = match &fim {
+            Ok(s) => {
+                #[cfg(unix)]
+                let sinal = std::os::unix::process::ExitStatusExt::signal(s);
+                #[cfg(not(unix))]
+                let sinal: Option<i32> = None;
+                match (s.code(), sinal) {
+                    (_, Some(11)) => "erro de memória no núcleo".to_string(),
+                    (_, Some(n)) => format!("sinal {n}"),
+                    // no Windows o travamento vem como código de exceção (0xC0000005 = acesso inválido)
+                    (Some(c), _) if c < 0 || c > 0xFFFF => format!("código {:#X}", c as u32),
+                    (Some(c), _) => format!("código {c}"),
+                    (None, None) => "fechado pelo sistema".into(),
+                }
+            }
+            Err(e) => format!("não abriu: {e}"),
+        };
+        log_line(&format!("o jogo terminou sem resultado ({como})"));
+        let msg = format!("O emulador fechou de repente ({como}). Se repetir, tente outro núcleo em Configurações → Núcleos.");
+        let _ = sing_libretro::gravar_atomico(&resultado, format!("{{\"path\":\"{}\",\"seconds\":0,\"reason\":\"error\",\"errorKind\":\"crash\",\"error\":\"{}\"}}", crate::json_esc(&rom), crate::json_esc(&msg)).as_bytes());
+    }
+    let mut c = std::process::Command::new(&exe);
+    c.arg("--voltou");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0000_0008); // DETACHED_PROCESS
+    }
+    if let Err(e) = c.spawn() { log_line(&format!("não reabri a central: {e}")); }
+}
+
 pub fn run(make: MakeScreen) {
     sing_libretro::set_logger(log_line);
+    let todos: Vec<String> = std::env::args().skip(1).collect();
+    if todos.first().map(String::as_str) == Some("--vigiar") { vigiar(&todos[1..]); return; }
     mesa::setup();
     let all: Vec<String> = std::env::args().skip(1).collect();
     let mut opts = DesktopOpts::default();
@@ -591,9 +638,12 @@ pub fn run(make: MakeScreen) {
     let launch = r.exit_launch.take();
     drop(r);
     if let Some(args) = launch {
+        let voltar = args.first().map(|s| s.as_str()) == Some("--voltou");
+        // jogo vigiado: quem reabre a central é o vigia, que está esperando este processo terminar
+        if voltar && std::env::var_os(VIGIADO).is_some() { return; }
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sing-arcade"));
         let mut cmd = std::process::Command::new(exe);
-        if args.first().map(|s| s.as_str()) != Some("--voltou") { cmd.arg("--jogo"); }
+        if !voltar { cmd.arg("--vigiar"); }
         cmd.args(&args);
         #[cfg(windows)]
         {
@@ -629,7 +679,11 @@ mod mesa {
     pub fn relaunch() -> bool {
         if std::env::var_os("SING_MESA").is_some() || dir().is_none() { return false; }
         let Ok(exe) = std::env::current_exe() else { return false };
-        std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("SING_MESA", "1").spawn().is_ok()
+        let mut c = std::process::Command::new(exe);
+        c.args(std::env::args_os().skip(1)).env("SING_MESA", "1");
+        // jogo com vigia: espera o novo processo para o vigia ver como o jogo terminou de verdade
+        if std::env::var_os(super::VIGIADO).is_some() { return c.status().is_ok(); }
+        c.spawn().is_ok()
     }
     #[cfg(not(windows))]
     pub fn setup() {}

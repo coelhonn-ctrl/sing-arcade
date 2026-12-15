@@ -177,7 +177,8 @@ pub fn sha_arquivo(p: &Path) -> Option<[u8; 32]> {
 
 fn item_arquivo(tipo: Tipo, rel: String, p: &Path) -> Option<Item> {
     let tam = std::fs::metadata(p).ok().filter(|m| m.is_file())?.len();
-    let hash = if tam <= HASH_ATE { sha_arquivo(p) } else { None };
+    // saves, estados e cartões de memória têm sempre o mesmo tamanho: só o conteúdo diz se mudou
+    let hash = if tam <= HASH_ATE || tipo != Tipo::Rom { sha_arquivo(p) } else { None };
     Some(Item { tipo, rel, tam, mtime: mtime(p), hash, origem: Origem::Arquivo(p.to_path_buf()) })
 }
 
@@ -370,6 +371,33 @@ pub fn ler_manifesto(s: &str) -> Vec<Option<Chegando>> {
     }).collect()
 }
 
+/// Maior item montado em memória (configurações, tempo jogado, Wi-Fi) que quem recebe aceita.
+pub const MAX_MEM: u64 = 8 << 20;
+/// Pastas de dados e do usuário que o modo "clonar como meu" pode trazer (mesma lista de quem manda).
+const DADOS_OK: [&str; 9] = ["perfis.txt", "perfil-atual.txt", "perfis", "conquistas", "github-chave.txt", "opcoes", "emuladores-perguntado", "capas", "nucleos"];
+const USUARIO_OK: [&str; 4] = ["saves", "estados", "perfis", "bios"];
+
+/// Quem recebe confere cada item da lista contra o plano que aceitou: o outro aparelho não pode
+/// mandar mais do que foi combinado (núcleo, conta, Wi-Fi ou configuração fora do modo "meu",
+/// outro console no modo "uma plataforma", arquivo fora das pastas conhecidas).
+pub fn permitido(c: &Chegando, plano: &Plano, mesma_plataforma: bool) -> bool {
+    if !seguro(&c.rel) { return false; }
+    if c.tipo.em_memoria() && c.tam > MAX_MEM { return false; }
+    let primeiro = c.rel.split('/').next().unwrap_or("");
+    let meu = plano.modo == Modo::Meu;
+    match c.tipo {
+        Tipo::Rom => plano.modo != Modo::Plataforma || primeiro == plano.sistema,
+        Tipo::Capa => primeiro == "capas",
+        Tipo::Save | Tipo::Estado => plano.saves && !meu,
+        Tipo::Dados => meu && DADOS_OK.contains(&primeiro) && (primeiro != "nucleos" || mesma_plataforma),
+        Tipo::Usuario => meu && USUARIO_OK.contains(&primeiro),
+        Tipo::Caminhos => meu && (c.rel == "salvamento-automatico-desligado.txt" || c.rel == "jogado.tsv"
+            || (primeiro == "perfis" && c.rel.ends_with("/jogado.tsv") && c.rel.matches('/').count() == 2)),
+        Tipo::Cfg => meu && c.rel == "central.cfg",
+        Tipo::Tempo | Tipo::Wifi => meu,
+    }
+}
+
 /// Pasta de cada console dentro da pasta de ROMs de quem recebe (a que já existe, ou o id).
 pub fn pastas_rom(rom_dir: &Path) -> HashMap<usize, PathBuf> {
     let mut m = HashMap::new();
@@ -412,8 +440,9 @@ pub fn falta(c: &Chegando, dst: &Path) -> Option<u64> {
         if md.is_file() && md.len() == c.tam {
             match c.hash {
                 Some(h) => if sha_arquivo(dst) == Some(h) { return None; },
-                // arquivos grandes de mesmo nome e tamanho (ROM, BIOS, núcleo): já estão aqui
-                None => return None,
+                // ROM grande de mesmo nome e tamanho: já está aqui. Outro tipo sem resumo (aparelho
+                // na 0.6.0) só é igual se a data também for: estado e save não mudam de tamanho.
+                None => if c.tipo == Tipo::Rom || (c.mtime > 0 && mtime(dst) == c.mtime) { return None; },
             }
         }
     }
@@ -501,16 +530,7 @@ impl Recebendo {
 }
 
 /// Grava um arquivo pequeno de forma atômica (temporário + rename).
-pub fn gravar_atomico(p: &Path, conteudo: &[u8]) -> io::Result<()> {
-    if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
-    let (t, _) = parte_de(p);
-    {
-        let mut f = std::fs::File::create(&t)?;
-        f.write_all(conteudo)?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&t, p)
-}
+pub fn gravar_atomico(p: &Path, conteudo: &[u8]) -> io::Result<()> { sing_libretro::gravar_atomico(p, conteudo) }
 
 /// Tabelas com caminho de jogo: troca "snes/Jogo.sfc" pelo caminho daqui.
 pub fn traduzir_caminhos(l: &Lugar, pastas: &HashMap<usize, PathBuf>, txt: &str) -> String {
@@ -563,6 +583,27 @@ mod tests {
         let snes = systems::by_id("snes").unwrap();
         assert_eq!(rel_rom(r, snes, Path::new("/r/Super Nintendo/RPG/a.sfc")).unwrap(), "snes/RPG/a.sfc");
         assert_eq!(rel_rom(r, snes, Path::new("/r/a.sfc")).unwrap(), "snes/a.sfc");
+    }
+
+    /// Estado de 5 MB mudou mas tem o mesmo tamanho (sempre tem): precisa passar de novo.
+    #[test]
+    fn estado_grande_do_mesmo_tamanho_passa() {
+        let d = std::env::temp_dir().join(format!("sing-estado-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&d);
+        let (novo, velho) = (d.join("novo.state1"), d.join("velho.state1"));
+        std::fs::write(&novo, vec![1u8; 5 << 20]).unwrap();
+        std::fs::write(&velho, vec![2u8; 5 << 20]).unwrap();
+        let it = item_arquivo(Tipo::Estado, "j.state1".into(), &novo).unwrap();
+        assert!(it.hash.is_some(), "estado grande foi sem resumo");
+        let c = Chegando { tipo: it.tipo, rel: it.rel.clone(), tam: it.tam, mtime: it.mtime, hash: it.hash };
+        assert_eq!(falta(&c, &velho), Some(0));
+        // aparelho na 0.6.0 manda sem resumo: data diferente também passa
+        let c0 = Chegando { hash: None, mtime: mtime(&novo) + 60, ..c.clone() };
+        assert_eq!(falta(&c0, &velho), Some(0));
+        // ROM grande de mesmo nome e tamanho continua sem passar de novo
+        let r = Chegando { tipo: Tipo::Rom, hash: None, ..c };
+        assert_eq!(falta(&r, &velho), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
