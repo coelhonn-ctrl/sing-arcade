@@ -543,7 +543,15 @@ impl Core {
         }
     }
 
-    pub fn save_ram(&self) -> Option<&mut [u8]> {
+    pub fn save_ram(&self) -> Option<&[u8]> {
+        unsafe {
+            let size = (self.get_memory_size)(MEMORY_SAVE_RAM);
+            let data = (self.get_memory_data)(MEMORY_SAVE_RAM) as *const u8;
+            if size == 0 || data.is_null() { None } else { Some(std::slice::from_raw_parts(data, size)) }
+        }
+    }
+
+    pub fn save_ram_mut(&mut self) -> Option<&mut [u8]> {
         unsafe {
             let size = (self.get_memory_size)(MEMORY_SAVE_RAM);
             let data = (self.get_memory_data)(MEMORY_SAVE_RAM) as *mut u8;

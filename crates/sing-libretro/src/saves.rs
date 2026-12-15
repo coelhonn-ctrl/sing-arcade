@@ -37,8 +37,8 @@ impl Saves {
         self.state_dir.join(name)
     }
 
-    pub fn sram_load(&mut self, core: &Core) {
-        let Some(mem) = core.save_ram() else { return };
+    pub fn sram_load(&mut self, core: &mut Core) {
+        let Some(mem) = core.save_ram_mut() else { return };
         if let Ok(data) = std::fs::read(self.sram_path()) {
             let n = data.len().min(mem.len());
             mem[..n].copy_from_slice(&data[..n]);
