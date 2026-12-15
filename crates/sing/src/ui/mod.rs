@@ -18,6 +18,7 @@ use std::collections::VecDeque;
 
 mod conquistas;
 mod perfis;
+mod sincronia;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BG: u32 = 0x07080C;
@@ -33,7 +34,7 @@ const YELLOW: u32 = 0xFFC83D;
 const RED: u32 = 0xFF5D73;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Sc { Home, Panel, Catalog, Settings, Access, Achievements, Profiles }
+enum Sc { Home, Panel, Catalog, Settings, Access, Achievements, Profiles, Sync }
 
 const Z_HERO: usize = 0;
 const Z_PLAT: usize = 1;
@@ -42,10 +43,10 @@ const Z_TOP: usize = 3;
 const Z_COUNT: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tg { None, Page, RowPlat, RowRecent, RowPlayed, Panel, Tabs, Cat, Set, Hero, Ach }
+enum Tg { None, Page, RowPlat, RowRecent, RowPlayed, Panel, Tabs, Cat, Set, Hero, Ach, Sync }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum A { Drag, HeroDrag, Tab, Gear, HeroPlay, HeroPanel, Platform, Game, PanelGame, Play, Catalog, BackPanel, CatMode, CatGame, SetCat, SetRow, SetLeft, SetRight, Access, Pick, Rescan, DlgCancel, HeroDot, AllGo, AllLater, UpdGo, Trophy, AchFilter, AchLogin, Avatar, ProfPick, ProfNew, ProfGo, ProfManage, ProfRename, ProfDelete, ProfEditClose }
+enum A { Drag, HeroDrag, Tab, Gear, HeroPlay, HeroPanel, Platform, Game, PanelGame, Play, Catalog, BackPanel, CatMode, CatGame, SetCat, SetRow, SetLeft, SetRight, Access, Pick, Rescan, DlgCancel, HeroDot, AllGo, AllLater, UpdGo, Trophy, AchFilter, AchLogin, Avatar, ProfPick, ProfNew, ProfGo, ProfManage, ProfRename, ProfDelete, ProfEditClose, SyncRow, SyncLeft, SyncRight, SyncBtn }
 
 #[derive(Clone, Copy)]
 struct Hit { x: f32, y: f32, w: f32, h: f32, act: A, arg: usize }
@@ -59,7 +60,7 @@ struct SRow { kind: RowKind, id: usize, label: String, value: String, help: Stri
 
 /// `text_for` da janelinha de texto que pede a chave do GitHub.
 pub(super) const TEXT_CHAVE: usize = 1000;
-const SET_CATS: [&str; 6] = ["Biblioteca", "Núcleos", "Controles", "Jogo", "Conquistas", "Sobre"];
+const SET_CATS: [&str; 7] = ["Biblioteca", "Núcleos", "Controles", "Jogo", "Conquistas", "Sincronizar", "Sobre"];
 
 pub struct Central {
     gfx: Option<Gfx>,
@@ -124,6 +125,9 @@ pub struct Central {
     mem_kb: i64, mem_t: f64,
     /// Testes automáticos: tela inicial pedida por SING_TESTE_TELA (painel, catalogo, config:N, dialogo).
     teste_tela: Option<String>,
+    /// tela de sincronização aberta (com ela fechada, nada da sincronização existe)
+    sync: Option<Box<sincronia::SyncUi>>,
+    lan_on: bool,
 }
 
 fn upper(s: &str) -> String { s.to_uppercase() }
@@ -194,6 +198,8 @@ impl Central {
             layout_test: std::env::var_os("SING_TESTE_LAYOUT").is_some(), overlaps: Vec::new(),
             mem_kb: -1, mem_t: -10.0,
             teste_tela: std::env::var("SING_TESTE_TELA").ok(),
+            sync: None,
+            lan_on: false,
         };
         c.check_game_exit(p);
         c.rebuild_lists();
@@ -1126,6 +1132,14 @@ impl Central {
                 if self.ach_user.is_some() { self.srow(RowKind::Action, 43, "Sair da conta", "", "O que ainda não subiu continua na fila para a próxima conta."); }
                 if busy { self.wake(0.3); }
             }
+            5 => {
+                self.srow(RowKind::Action, 60, "Sincronizar com outro aparelho", "abrir", "Os dois aparelhos na mesma rede, com esta tela aberta nos dois.");
+                self.srow(RowKind::Info, 0, "Clonar como meu", "tudo", "Jogos, capas, perfis, saves, conquistas, conta RetroAchievements, configurações, BIOS e redes Wi-Fi.");
+                self.srow(RowKind::Info, 0, "Só jogos", "todos, uma plataforma ou escolhidos", "Para o aparelho de outra pessoa: contas e senhas nunca vão.");
+                self.srow(RowKind::Info, 0, "Segurança", "cifrado de ponta a ponta", "Os dois mostram o mesmo código de 6 dígitos para você conferir. Depois, tudo vai cifrado (X25519 + ChaCha20-Poly1305).");
+                self.srow(RowKind::Info, 0, "Se a conexão cair", "nada se perde", "Cada arquivo só troca o antigo quando chega inteiro e conferido (SHA-256). Na próxima vez, continua de onde parou.");
+                self.srow(RowKind::Info, 0, "Leveza", "só com a tela aberta", "Fora da tela de sincronização, nada fica ligado nem escutando a rede.");
+            }
             _ => {
                 if self.t - self.mem_t > 1.0 { self.mem_kb = crate::plat::read_mem_kb().0; self.mem_t = self.t; }
                 let mem = if self.mem_kb > 0 { format!("{:.1} MB", self.mem_kb as f64 / 1024.0) } else { "—".into() };
@@ -1203,6 +1217,7 @@ impl Central {
             40 => { p.ask_login(); }
             41 => { self.net.cheevos(&self.pdata); self.show_toast("Sincronizando conquistas…", 2.0); }
             42 => self.open_achievements(),
+            60 => self.open_sync(),
             50 => {
                 if cfg!(feature = "kms") { self.show_toast("Escreva a chave no arquivo github.txt do cartão (partição SING_DADOS)", 4.0); }
                 else { self.text_for = TEXT_CHAVE; p.ask_text("Chave do GitHub (só leitura)", ""); }
@@ -1284,7 +1299,7 @@ impl Central {
             } else if kind != RowKind::Info { self.hit(px, ry, pw, rh, A::SetRow, i); }
         }
         g.noclip();
-        if self.set_cat == 5 { self.wake(1.0); }
+        if self.set_cat == 6 { self.wake(1.0); }
     }
 
     // ---------- ACESSO (Android, primeira vez) ----------
@@ -1442,6 +1457,7 @@ impl Central {
     // ---------- navegação ----------
     fn go(&mut self, sc: Sc) {
         if sc == self.screen { return; }
+        if sc != Sc::Sync { self.sync = None; }
         self.screen = sc;
         self.screen_t = self.t;
         self.hits.clear();
@@ -1486,6 +1502,7 @@ impl Central {
         if self.dlg_core { self.dlg_core = false; self.net.cancel(); return; }
         match self.screen {
             Sc::Catalog => self.go(Sc::Panel),
+            Sc::Sync => self.sync_back(),
             Sc::Achievements => { let f = self.ach_from; self.go(f); }
             Sc::Profiles => {
                 if self.prof_edit.is_some() { self.prof_edit = None; self.wake(0.3); }
@@ -1555,6 +1572,7 @@ impl Central {
                 self.net.update_install();
                 self.show_toast("Baixando a atualização… (progresso em Configurações → Sobre)", 3.0);
             }
+            A::SyncRow | A::SyncLeft | A::SyncRight | A::SyncBtn => self.sync_action(p, act, arg),
             A::Drag | A::HeroDrag => {}
         }
     }
@@ -1631,7 +1649,7 @@ impl Central {
                 if dy != 0 && !self.srows.is_empty() { self.set_sel = (self.set_sel as i32 + dy).clamp(0, self.srows.len() as i32 - 1) as usize; }
                 // ◀▶ trocam o valor: feito em pad_button, que tem a plataforma
             }
-            Sc::Access => {}
+            Sc::Access | Sc::Sync => {}
             Sc::Profiles => self.profiles_dir(dx, dy),
             Sc::Achievements => {
                 let n = self.ach_shown().len();
@@ -1668,6 +1686,7 @@ impl Central {
             return;
         }
         if self.dlg_core { if matches!(b, Btn::B | Btn::A) { self.back(); } return; }
+        if self.screen == Sc::Sync && b != Btn::Select { self.sync_pad(p, b); return; }
         let nset = SET_CATS.len();
         match b {
             Btn::Up => self.pad_dir(0, -1),
@@ -1714,6 +1733,7 @@ impl Central {
                 }
                 Sc::Catalog => if !self.order_cat.is_empty() { self.do_action(p, A::CatGame, self.cat_sel); },
                 Sc::Settings => if let Some(r) = self.srows.get(self.set_sel) { if r.kind != RowKind::Info { let id = r.id; self.settings_change(p, id, 0); } },
+                Sc::Sync => {}
             },
             _ => {}
         }
@@ -1741,6 +1761,7 @@ impl Central {
             Sc::Catalog => Tg::Cat,
             Sc::Settings => Tg::Set,
             Sc::Access | Sc::Profiles => Tg::None,
+            Sc::Sync => Tg::Sync,
             Sc::Achievements => Tg::Ach,
         }
     }
@@ -1783,6 +1804,7 @@ impl Central {
                     Tg::Cat => self.cat_scroll -= dy,
                     Tg::Set => self.set_scroll -= dy,
                     Tg::Ach => self.ach_scroll -= dy,
+                    Tg::Sync => self.sync_scroll_by(dy),
                     _ => {}
                 }
                 self.wake(0.3);
@@ -1833,6 +1855,7 @@ impl Central {
                     if ns != self.panel_sel { self.panel_sel = ns; self.panel_sel_t = self.t; }
                 }
             }
+            Sc::Sync => self.sync_scroll_by(d),
             Sc::Access | Sc::Profiles => {}
         }
         self.wake(0.6);
@@ -1877,6 +1900,7 @@ impl Central {
             Sc::Access => self.draw_access(g),
             Sc::Achievements => self.draw_achievements(g),
             Sc::Profiles => self.draw_profiles(g),
+            Sc::Sync => self.draw_sync(g),
         }
         g.debug_layer(3);
         if self.screen != Sc::Profiles { self.draw_topbar(g); }
@@ -1984,6 +2008,9 @@ impl Screen for Central {
         self.last = self.t;
         if p.take_redraw() { self.wake(0.2); }
         self.check_picked(p);
+        if self.sync.is_some() { self.sync_tick(p); }
+        // Android: a rede só deixa passar anúncios de outros aparelhos com a trava pedida
+        if self.sync.is_some() != self.lan_on { self.lan_on = self.sync.is_some(); p.rede_local(self.lan_on); }
         if self.lib.version() != self.lib_seen {
             self.lib_seen = self.lib.version();
             self.rebuild_lists();
@@ -1995,6 +2022,14 @@ impl Screen for Central {
                 self.check_sing();
                 if std::env::var_os("SING_TESTE_LAYOUT").is_none() { self.net.cheevos(&self.pdata); }
             }
+        }
+        // a sincronização também se testa com a biblioteca vazia (aparelho que vai receber)
+        if self.teste_tela.as_deref() == Some("sincronia") && !self.lib.scanning.load(Ordering::Acquire) && self.gfx.is_some() {
+            self.teste_tela = None;
+            self.prof_start = false;
+            self.go(Sc::Settings);
+            self.set_cat = 5;
+            self.open_sync();
         }
         if self.teste_tela.is_some() && !self.lib.scanning.load(Ordering::Acquire) && !self.tabs_sys.is_empty() {
             let t = self.teste_tela.take().unwrap_or_default();
@@ -2085,7 +2120,8 @@ impl Screen for Central {
         } else {
             self.gfx = Some(g);
             // parado: dorme até o próximo evento (ou a próxima troca do carrossel)
-            let until = if self.screen == Sc::Home && self.recs.len() > 1 { self.hero_switch_at - self.t } else { 2.0 };
+            // com a sincronização aberta, confere a thread 4 vezes por segundo (sem desenhar se nada mudou)
+            let until = if self.sync.is_some() { 0.25 } else if self.screen == Sc::Home && self.recs.len() > 1 { self.hero_switch_at - self.t } else { 2.0 };
             Flow::Wait(Some(until.clamp(0.016, 1.0)))
         }
     }

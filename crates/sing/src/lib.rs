@@ -14,6 +14,7 @@ pub mod profiles;
 pub mod update;
 pub mod player;
 pub mod shot;
+pub mod sincronia;
 pub mod systems;
 pub mod ui;
 

@@ -218,6 +218,7 @@ impl Central {
                 Some(i) => { self.prof_sel = i; self.set_accent(self.profiles[i].color); self.show_toast(&format!("Perfil {} criado", self.profiles[i].name), 2.5); }
                 None => self.show_toast("Não deu para criar (nome vazio ou já tem 6 perfis)", 3.0),
             },
+            sincronia::TEXT_ENDERECO => self.sync_address(&t),
             TEXT_CHAVE => {
                 if t.trim().is_empty() {}
                 else if crate::update::guardar_chave(&self.data, &t) { self.net.update(true); self.upd_forced = true; self.show_toast("Chave guardada. Procurando atualização…", 2.5); }

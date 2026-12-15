@@ -89,6 +89,28 @@ pub fn default_rom_dir(user: &Path, data: &Path) -> String {
     user.join("ROMs").to_string_lossy().into_owned()
 }
 
+/// Lê o central.cfg. `rom_dir`: false = mantém a pasta de ROMs atual (vinda de outro aparelho).
+fn parse_cfg(s: &mut Settings, cfg: &str, rom_dir: bool) {
+    let mut cores = Vec::new();
+    for line in cfg.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let n = v.trim().parse::<i32>().unwrap_or(0);
+        match k {
+            "rom_dir" => if rom_dir { s.rom_dir = v.to_string() },
+            "touch_opacity" => s.touch_opacity = n,
+            "touch_size" => s.touch_size = n,
+            "vibrate" => s.vibrate = n != 0,
+            "show_fps" => s.show_fps = n != 0,
+            "smooth" => s.smooth = n != 0,
+            "autosave" => s.autosave = n != 0,
+            "auto_update" => s.auto_update = n != 0,
+            _ if k.starts_with("core.") => cores.push((k[5..].to_string(), v.to_string())),
+            _ => {}
+        }
+    }
+    if rom_dir || !cores.is_empty() { s.core_choice = cores; }
+}
+
 impl Library {
     pub fn new(dir: &Path) -> Arc<Library> {
         Arc::new(Library { data: Mutex::new(LibData { count_by_sys: vec![0; SYSTEMS.len()], ..Default::default() }), version: AtomicU32::new(0), scanning: AtomicBool::new(false), dir: dir.into() })
@@ -99,25 +121,7 @@ impl Library {
 
     pub fn load(&self, user: &Path) {
         let mut d = self.data.lock().unwrap();
-        if let Ok(cfg) = std::fs::read_to_string(self.dir.join("central.cfg")) {
-            let s = &mut d.set;
-            for line in cfg.lines() {
-                let Some((k, v)) = line.split_once('=') else { continue };
-                let n = v.trim().parse::<i32>().unwrap_or(0);
-                match k {
-                    "rom_dir" => s.rom_dir = v.to_string(),
-                    "touch_opacity" => s.touch_opacity = n,
-                    "touch_size" => s.touch_size = n,
-                    "vibrate" => s.vibrate = n != 0,
-                    "show_fps" => s.show_fps = n != 0,
-                    "smooth" => s.smooth = n != 0,
-                    "autosave" => s.autosave = n != 0,
-                    "auto_update" => s.auto_update = n != 0,
-                    _ if k.starts_with("core.") => s.core_choice.push((k[5..].to_string(), v.to_string())),
-                    _ => {}
-                }
-            }
-        }
+        if let Ok(cfg) = std::fs::read_to_string(self.dir.join("central.cfg")) { parse_cfg(&mut d.set, &cfg, true); }
         if d.set.rom_dir.is_empty() { d.set.rom_dir = default_rom_dir(user, &self.dir); }
         if let Ok(tsv) = std::fs::read_to_string(self.dir.join("biblioteca.tsv")) {
             for line in tsv.lines() {
@@ -158,6 +162,33 @@ impl Library {
             s.rom_dir, s.touch_opacity, s.touch_size, s.vibrate as i32, s.show_fps as i32, s.smooth as i32, s.autosave as i32, s.auto_update as i32);
         for (k, v) in &s.core_choice { out += &format!("core.{k}={v}\n"); }
         let _ = std::fs::write(self.dir.join("central.cfg"), out);
+    }
+
+    /// Configurações vindas de outro aparelho (sincronização): tudo menos a pasta de ROMs.
+    pub fn aplicar_cfg(&self, cfg: &str) {
+        parse_cfg(&mut self.data.lock().unwrap().set, cfg, false);
+        self.save_settings();
+        self.bump();
+    }
+
+    /// Tempo jogado vindo de outro aparelho: (caminho daqui, console, adicionado, última vez, segundos, sessões).
+    /// Fica o maior de cada lado; jogo que ainda não está na lista entra (a próxima busca confirma).
+    pub fn mesclar_tempo(&self, v: &[(String, usize, i64, i64, i64, i64)]) {
+        let mut d = self.data.lock().unwrap();
+        for (path, sys, added, last, secs, sess) in v {
+            let i = match d.games.iter().position(|g| &g.path == path) {
+                Some(i) => i,
+                None => { let mut g = fill_game(path, *sys); g.added = *added; g.present = Path::new(path).exists(); d.games.push(g); d.games.len() - 1 }
+            };
+            let g = &mut d.games[i];
+            g.last_played = g.last_played.max(*last);
+            g.seconds = g.seconds.max(*secs);
+            g.sessions = g.sessions.max(*sess);
+        }
+        recount(&mut d);
+        drop(d);
+        self.save();
+        self.bump();
     }
 
     /// Procura jogos na pasta de ROMs em segundo plano.

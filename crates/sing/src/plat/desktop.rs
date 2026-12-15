@@ -50,6 +50,8 @@ pub struct Plat {
 pub struct DesktopOpts {
     pub window_size: Option<(u32, u32)>,
     pub frames: Option<u64>,
+    /// testes: sai (e captura) depois de tantos segundos, em vez de contar quadros
+    pub seconds: Option<f64>,
     pub screenshot: Option<std::path::PathBuf>,
     pub fullscreen: bool,
 }
@@ -217,6 +219,8 @@ impl Plat {
     /// Onde ficam BIOS, saves e estados (no PC: a pasta de dados, a mesma da v0.3).
     pub fn user_dir(&self) -> PathBuf { self.paths.data.clone() }
     pub fn take_redraw(&mut self) -> bool { std::mem::take(&mut self.redraw) }
+    /// Sincronização aberta/fechada (só o Android precisa pedir algo ao sistema).
+    pub fn rede_local(&mut self, _on: bool) {}
     /// Escolher a pasta de ROMs: diálogo do sistema em segundo plano (PowerShell no Windows, zenity/kdialog no Linux).
     pub fn pick_folder(&mut self) {
         let out = self.picked.clone();
@@ -514,6 +518,11 @@ impl ApplicationHandler for Runner {
         for e in pend { self.dispatch(e); }
         let (Some(p), Some(s)) = (self.plat.as_mut(), self.screen.as_mut()) else { return };
         p.frame_no = self.frames;
+        if let Some(sec) = p.opts.seconds {
+            let t = p.now();
+            if t + 0.3 >= sec { p.redraw = true; }
+            if t >= sec && p.opts.frames.is_none() { p.opts.frames = Some(self.frames + 3); }
+        }
         if p.opts.frames.is_some_and(|n| self.frames + 6 >= n) { p.redraw = true; }
         let mut flow = s.frame(p);
         self.frames += 1;
@@ -556,6 +565,7 @@ pub fn run(make: MakeScreen) {
                 i += 1;
             }
             "--quadros" => { opts.frames = all.get(i + 1).and_then(|s| s.parse().ok()); i += 1; }
+            "--segundos" => { opts.seconds = all.get(i + 1).and_then(|s| s.parse().ok()); i += 1; }
             "--captura" => { opts.screenshot = all.get(i + 1).map(PathBuf::from); i += 1; }
             "--tela-cheia" => opts.fullscreen = true,
             _ => {}

@@ -223,7 +223,7 @@ fn json_esc(s: &str) -> String {
 // ------------------------------------------------------------------ Wi-Fi (adaptador USB)
 
 /// Sobe o dbus e o iwd na primeira vez que aparece um adaptador Wi-Fi. A rede vem do arquivo
-/// wifi.txt na raiz do cartão (rede=..., senha=...). Sem adaptador, nada disso roda.
+/// wifi.txt na raiz do cartão (rede=..., senha=..., uma ou mais redes). Sem adaptador, nada disso roda.
 fn wifi_start(storage: &Path, mods: &mut Option<Modules>, log: &mut Log, started: &mut bool) {
     if *started { return; }
     let has = fs::read_dir("/sys/class/net").map(|rd| rd.flatten().any(|e| e.path().join("wireless").exists() || e.path().join("phy80211").exists())).unwrap_or(false);
@@ -234,23 +234,29 @@ fn wifi_start(storage: &Path, mods: &mut Option<Modules>, log: &mut Log, started
     let _ = fs::create_dir_all("/run/iwd");
     let _ = fs::create_dir_all("/run/dbus");
     let cfg = fs::read_to_string(storage.join("wifi.txt")).unwrap_or_default();
-    let mut rede = None; let mut senha = None;
+    // uma ou mais redes: cada "rede=" começa uma, o "senha=" seguinte é dela
+    // (a sincronização entre aparelhos acrescenta redes neste mesmo formato)
+    let mut redes: Vec<(String, String)> = Vec::new();
     for l in cfg.lines() {
         let l = l.trim_start_matches('\u{feff}').trim();
+        if l.starts_with('#') { continue; }
         if let Some((k, v)) = l.split_once('=') {
-            match k.trim().to_lowercase().as_str() { "rede" | "ssid" => rede = Some(v.trim().to_string()), "senha" | "password" => senha = Some(v.trim().to_string()), _ => {} }
+            match k.trim().to_lowercase().as_str() {
+                "rede" | "ssid" => if !v.trim().is_empty() { redes.push((v.trim().to_string(), String::new())) },
+                "senha" | "password" => if let Some(r) = redes.last_mut() { if r.1.is_empty() { r.1 = v.trim().to_string(); } },
+                _ => {}
+            }
         }
     }
-    if let Some(r) = rede.filter(|r| !r.is_empty()) {
+    for (r, senha) in &redes {
         // nome do arquivo do iwd: texto simples, ou "=" + hexadecimal se tiver outros caracteres
         let simples = r.chars().all(|c| c.is_ascii_alphanumeric() || " -_".contains(c));
         let nome = if simples { r.clone() } else { format!("={}", r.bytes().map(|b| format!("{b:02x}")).collect::<String>()) };
-        let (ext, corpo) = match &senha { Some(p) if !p.is_empty() => ("psk", format!("[Security]\nPassphrase={p}\n")), _ => ("open", String::new()) };
+        let (ext, corpo) = if senha.is_empty() { ("open", String::new()) } else { ("psk", format!("[Security]\nPassphrase={senha}\n")) };
         let _ = fs::write(format!("/run/iwd/{nome}.{ext}"), format!("{corpo}[Settings]\nAutoConnect=true\n"));
         log.line(&format!("Wi-Fi: rede {r}"));
-    } else {
-        log.line("Wi-Fi: adaptador encontrado, mas falta o arquivo wifi.txt no cartão");
     }
+    if redes.is_empty() { log.line("Wi-Fi: adaptador encontrado, mas falta o arquivo wifi.txt no cartão"); }
     let quiet = |c: &mut std::process::Command| { c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()); };
     let mut d = std::process::Command::new("/usr/bin/dbus-daemon");
     d.args(["--system", "--nofork", "--nopidfile"]); quiet(&mut d);
