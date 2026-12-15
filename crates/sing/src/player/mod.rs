@@ -228,7 +228,7 @@ impl Frontend for Fe<'_> {
                 let (x, y, down) = self.s.touch.pointer;
                 match id { 0 => x as i16, 1 => y as i16, 2 => (down && !self.s.menu.open) as i16, _ => 0 }
             }
-            ffi::DEVICE_MOUSE if port == 0 && !self.s.menu.open => if id == 2 { self.s.touch.pointer.2 as i16 } else { 0 },
+            ffi::DEVICE_MOUSE if port == 0 && !self.s.menu.open && id == 2 => self.s.touch.pointer.2 as i16,
             _ => 0,
         }
     }
@@ -466,7 +466,11 @@ impl Player {
             }
             Action::ContinueAuto => {
                 let ok = match self.core.as_mut() { Some(c) => self.s.saves.clone().state_load(c, &mut Fe { p, s: &mut self.s }, -1), None => false };
-                if ok { self.s.auto_protegido = false; if let Some(a) = self.s.ach.as_mut() { a.reset(); } if let Some(a) = self.s.audio.as_mut() { a.clear(); } }
+                if ok {
+                    self.s.auto_protegido = false;
+                    if let Some(a) = self.s.ach.as_mut() { a.reset(); }
+                    if let Some(a) = self.s.audio.as_mut() { a.clear(); }
+                }
                 self.s.menu.toast(if ok { "Continuando do salvamento automático" } else { "Não deu para abrir o salvamento automático" }, 2.5, now);
                 self.resume(p);
             }
@@ -615,7 +619,7 @@ impl Player {
         }
         self.core = None;
         p.close_audio();
-        let (kind, msg) = self.s.error.clone().map(|(k, m)| (k, m)).unwrap_or(("", String::new()));
+        let (kind, msg) = self.s.error.clone().unwrap_or(("", String::new()));
         let rom = self.s.args.rom.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
         let json = format!("{{\"path\":\"{}\",\"seconds\":{secs:.1},\"reason\":\"{}\",\"frames\":{},\"errorKind\":\"{kind}\",\"error\":\"{}\"}}",
             json_escape(&rom), if kind.is_empty() { self.s.exit_reason } else { "error" }, self.s.frames, json_escape(&msg));

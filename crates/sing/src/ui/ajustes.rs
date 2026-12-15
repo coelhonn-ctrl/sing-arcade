@@ -63,15 +63,15 @@ impl Central {
                 let missing = self.missing_cores().len();
                 let v = if dl_on && self.net.st.busy.load(Ordering::Acquire) { self.net.st.status.lock().unwrap().clone() } else if missing == 0 { "todos instalados".into() } else { format!("faltam {missing}") };
                 self.srow(RowKind::Action, 5, "Baixar todos os núcleos", &v, "Baixa de uma vez os emuladores que não vieram no app (precisa de internet; alguns são grandes).");
-                for s in 0..SYSTEMS.len() {
+                for (s, sd) in SYSTEMS.iter().enumerate() {
                     let cdef = self.lib.core_for(s);
                     let id = cdef.plat_id();
-                    let nopt = SYSTEMS[s].cores.len();
+                    let nopt = sd.cores.len();
                     let cp = self.core_installed(id);
                     let st = if dl_on && dl_id == id { "baixando…" } else if let Some(p) = &cp { if self.core_embedded(p) { "embutido" } else { "instalado" } } else if self.touch_ui { "toque para baixar" } else { "clique para baixar" };
                     let v = format!("{} · {st}", cdef.label);
-                    let help = match self.rating(SYSTEMS[s].weight) { 2 => "Pesado para este aparelho: pode engasgar.", 1 => "Roda com ajustes automáticos para este aparelho.", _ => "" };
-                    self.srow(if nopt > 1 { RowKind::Choice } else { RowKind::Action }, 100 + s, SYSTEMS[s].name, &v, help);
+                    let help = match self.rating(sd.weight) { 2 => "Pesado para este aparelho: pode engasgar.", 1 => "Roda com ajustes automáticos para este aparelho.", _ => "" };
+                    self.srow(if nopt > 1 { RowKind::Choice } else { RowKind::Action }, 100 + s, sd.name, &v, help);
                 }
             }
             2 => {

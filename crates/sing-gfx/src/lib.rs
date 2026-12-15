@@ -774,10 +774,10 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32], n: usize) {
         z[k + 1] = 1e20;
     }
     k = 0;
-    for q in 0..n {
+    for (q, dist) in d.iter_mut().enumerate().take(n) {
         while z[k + 1] < q as f32 { k += 1; }
         let dq = q as f32 - v[k] as f32;
-        d[q] = dq * dq + f[v[k]];
+        *dist = dq * dq + f[v[k]];
     }
 }
 

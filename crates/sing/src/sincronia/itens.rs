@@ -82,7 +82,7 @@ pub fn jogos_locais(lib: &Library) -> Vec<Jogo> {
         let tam = arquivos.iter().map(|a| std::fs::metadata(a).map(|m| m.len()).unwrap_or(0)).sum();
         Jogo { sys: g.sys, titulo: g.title.clone(), g, arquivos, tam }
     }).collect();
-    v.sort_by(|a, b| (a.sys, a.titulo.to_lowercase()).cmp(&(b.sys, b.titulo.to_lowercase())));
+    v.sort_by_key(|j| (j.sys, j.titulo.to_lowercase()));
     v
 }
 

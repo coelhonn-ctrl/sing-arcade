@@ -572,7 +572,7 @@ fn vigiar(args: &[String]) {
                     (_, Some(11)) => "erro de memória no núcleo".to_string(),
                     (_, Some(n)) => format!("sinal {n}"),
                     // no Windows o travamento vem como código de exceção (0xC0000005 = acesso inválido)
-                    (Some(c), _) if c < 0 || c > 0xFFFF => format!("código {:#X}", c as u32),
+                    (Some(c), _) if !(0..=0xFFFF).contains(&c) => format!("código {:#X}", c as u32),
                     (Some(c), _) => format!("código {c}"),
                     (None, None) => "fechado pelo sistema".into(),
                 }

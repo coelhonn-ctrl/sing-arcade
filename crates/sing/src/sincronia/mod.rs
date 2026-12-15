@@ -216,7 +216,7 @@ fn principal(ctx: Contexto, rx: Receiver<Cmd>) {
             }
         }
         match &udp {
-            Some(u) => if let Ok((n, de)) = u.recv_from(&mut buf) { anuncio(&st, &buf[..n], de, id); },
+            Some(u) => if let Ok((n, de)) = u.recv_from(&mut buf) { anuncio(st, &buf[..n], de, id); },
             None => std::thread::sleep(Duration::from_millis(120)),
         }
         st.lock().unwrap().vizinhos.retain(|v| v.visto.elapsed() < Duration::from_secs(6));

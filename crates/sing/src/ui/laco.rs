@@ -158,7 +158,11 @@ impl Central {
             "painel" => self.select_tab(n as i32),
             "catalogo" => { self.select_tab(n as i32); self.go(Sc::Catalog); }
             "config" => { self.go(Sc::Settings); self.set_cat = n.min(SET_CATS.len() - 1); }
-            "perfis" => { self.open_profiles(); if n >= 2 { self.prof_manage = true; } if n >= 3 { self.prof_edit = Some(self.profiles.len().saturating_sub(1)); self.dlg_t = self.t; } }
+            "perfis" => {
+                self.open_profiles();
+                if n >= 2 { self.prof_manage = true; }
+                if n >= 3 { self.prof_edit = Some(self.profiles.len().saturating_sub(1)); self.dlg_t = self.t; }
+            }
             "conquistas" => { self.ach_filter = n.min(conquistas::ACH_FILTERS.len() - 1); self.ach_banners.clear(); self.open_achievements(); }
             "dialogo" => { self.dlg_core = true; self.dlg_t = self.t; self.dlg_msg = "ppsspp".into(); }
             "todos" => {

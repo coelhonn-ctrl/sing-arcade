@@ -213,7 +213,7 @@ impl TouchPad {
             if c.axis >= 0 { self.axis[c.axis as usize] = c.axdir as f32; }
         }
         self.buzz = (0..16).any(|i| self.btn[i] && !before[i]);
-        for i in 0..16 { if self.btn[i] && !before[i] { self.latch[i] = LATCH_FRAMES; } }
+        for ((latch, &agora), &antes) in self.latch.iter_mut().zip(&self.btn).zip(&before) { if agora && !antes { *latch = LATCH_FRAMES; } }
     }
 
     fn slot(&self, id: i32, create: bool) -> Option<usize> {
