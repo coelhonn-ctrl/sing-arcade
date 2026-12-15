@@ -102,6 +102,7 @@ impl TouchPad {
 
     fn layout(&self) -> &'static Layout { LAYOUTS.iter().find(|l| l.sys == self.sys).unwrap_or(&LAYOUTS[1]) }
 
+    #[allow(clippy::too_many_arguments)] // posição e tamanho do botão soltos, como no Gfx
     fn add(&mut self, kind: Kind, x: f32, y: f32, w: f32, h: f32, id: i32, label: &'static str) -> &mut Ctl {
         self.ctl.push(Ctl { kind, x, y, w, h, id, axis: -1, axdir: 0, label, shape: Shape::Text, down: false });
         self.ctl.last_mut().unwrap()

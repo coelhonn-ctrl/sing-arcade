@@ -148,8 +148,8 @@ impl Sincronia {
         let (tx, rx) = channel();
         let parar = Arc::new(AtomicBool::new(false));
         let cancelar = Arc::new(AtomicBool::new(false));
-        let (s2, p2, c2) = (st.clone(), parar.clone(), cancelar.clone());
-        let _ = std::thread::Builder::new().name("sincronia".into()).stack_size(256 << 10).spawn(move || principal(nome, lugar, s2, rx, p2, c2));
+        let ctx = Contexto { nome, lugar, st: st.clone(), parar: parar.clone(), cancelar: cancelar.clone() };
+        let _ = std::thread::Builder::new().name("sincronia".into()).stack_size(256 << 10).spawn(move || principal(ctx, rx));
         Sincronia { st, tx, parar, cancelar }
     }
     pub fn cmd(&self, c: Cmd) { let _ = self.tx.send(c); }
@@ -170,7 +170,20 @@ fn ip_local() -> Option<IpAddr> {
 
 fn porta_tcp() -> u16 { std::env::var("SING_SINC_PORTA").ok().and_then(|v| v.parse().ok()).unwrap_or(PORTA) }
 
-fn principal(nome: String, lugar: Lugar, st: Arc<Mutex<Estado>>, rx: Receiver<Cmd>, parar: Arc<AtomicBool>, cancelar: Arc<AtomicBool>) {
+/// O que a thread da sincronização e cada sessão dela compartilham com a tela.
+struct Contexto {
+    /// nome deste aparelho, como aparece no outro
+    nome: String,
+    lugar: Lugar,
+    st: Arc<Mutex<Estado>>,
+    /// a tela fechou: tudo para
+    parar: Arc<AtomicBool>,
+    /// a pessoa cancelou a sessão (também no meio de um arquivo)
+    cancelar: Arc<AtomicBool>,
+}
+
+fn principal(ctx: Contexto, rx: Receiver<Cmd>) {
+    let Contexto { nome, st, parar, .. } = &ctx;
     let id = canal::aleatorio();
     let udp = UdpSocket::bind(("0.0.0.0", PORTA)).ok();
     let udp_envio = UdpSocket::bind("0.0.0.0:0").ok();
@@ -209,7 +222,7 @@ fn principal(nome: String, lugar: Lugar, st: Arc<Mutex<Estado>>, rx: Receiver<Cm
         st.lock().unwrap().vizinhos.retain(|v| v.visto.elapsed() < Duration::from_secs(6));
         if let Some(l) = &tcp {
             if let Ok((s, _)) = l.accept() {
-                if procurando { rodar_sessao(s, false, &nome, &lugar, &st, &rx, &parar, &cancelar); } else { drop(s); }
+                if procurando { rodar_sessao(s, false, &ctx, &rx); } else { drop(s); }
             }
         }
         loop {
@@ -217,7 +230,7 @@ fn principal(nome: String, lugar: Lugar, st: Arc<Mutex<Estado>>, rx: Receiver<Cm
                 Ok(Cmd::Conectar(a)) => {
                     st.lock().unwrap().fase = Fase::Conectando;
                     match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
-                        Ok(s) => rodar_sessao(s, true, &nome, &lugar, &st, &rx, &parar, &cancelar),
+                        Ok(s) => rodar_sessao(s, true, &ctx, &rx),
                         Err(e) => {
                             let por = match e.kind() {
                                 io::ErrorKind::ConnectionRefused => "a tela de sincronização não está aberta lá".to_string(),
@@ -253,8 +266,9 @@ fn anuncio(st: &Mutex<Estado>, b: &[u8], de: SocketAddr, id: u64) {
     }
 }
 
-fn rodar_sessao(s: TcpStream, ini: bool, nome: &str, lugar: &Lugar, st: &Arc<Mutex<Estado>>, rx: &Receiver<Cmd>, parar: &Arc<AtomicBool>, cancelar: &Arc<AtomicBool>) {
-    cancelar.store(false, Ordering::Relaxed);
+fn rodar_sessao(s: TcpStream, ini: bool, ctx: &Contexto, rx: &Receiver<Cmd>) {
+    let st = &ctx.st;
+    ctx.cancelar.store(false, Ordering::Relaxed);
     {
         let mut e = st.lock().unwrap();
         e.fase = Fase::Conectando; e.iniciador = ini; e.codigo.clear(); e.confirmei = false; e.outro = Outro::default(); e.plano = None;
@@ -262,7 +276,7 @@ fn rodar_sessao(s: TcpStream, ini: bool, nome: &str, lugar: &Lugar, st: &Arc<Mut
         e.resumo = Resumo::default(); e.vizinhos.clear();
     }
     let fim_sessao = Arc::new(AtomicBool::new(false));
-    let r = Sessao::nova(s, ini, nome, lugar.clone(), st.clone(), parar.clone(), cancelar.clone(), fim_sessao.clone()).and_then(|mut x| x.rodar(rx));
+    let r = Sessao::nova(s, ini, ctx, fim_sessao.clone()).and_then(|mut x| x.rodar(rx));
     fim_sessao.store(true, Ordering::Relaxed);
     let mut e = st.lock().unwrap();
     match r {
@@ -309,7 +323,8 @@ struct Sessao {
 fn txt(v: &[u8]) -> String { String::from_utf8_lossy(v).into_owned() }
 
 impl Sessao {
-    fn nova(mut s: TcpStream, ini: bool, nome: &str, lugar: Lugar, st: Arc<Mutex<Estado>>, parar: Arc<AtomicBool>, cancelar: Arc<AtomicBool>, fim: Arc<AtomicBool>) -> Result<Sessao, String> {
+    fn nova(mut s: TcpStream, ini: bool, ctx: &Contexto, fim: Arc<AtomicBool>) -> Result<Sessao, String> {
+        let (nome, lugar, st, parar, cancelar) = (&ctx.nome, ctx.lugar.clone(), ctx.st.clone(), ctx.parar.clone(), ctx.cancelar.clone());
         // no Windows (e nos BSD) a conexão aceita herda o "não bloqueante" de quem escuta: sem isto,
         // ler fica girando a CPU e mandar um pedaço grande falha com WouldBlock no meio
         s.set_nonblocking(false).map_err(|e| format!("Não deu para preparar a conexão: {e}"))?;

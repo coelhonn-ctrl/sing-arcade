@@ -71,6 +71,7 @@ pub struct Menu {
     trocar: Option<(i32, f64)>,
 }
 
+#[allow(clippy::too_many_arguments)] // desenho: os quatro cantos do trapézio
 fn trap(g: &mut Gfx, y0: f32, y1: f32, xl0: f32, xr0: f32, xl1: f32, xr1: f32, rgb: u32, a: f32) {
     g.quad(xl0, y0, xr0, y0, xr1, y1, xl1, y1, rgb, a);
 }

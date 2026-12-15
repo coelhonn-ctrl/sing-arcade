@@ -1,4 +1,6 @@
 //! Desenhos reutilizáveis: logo, ícones, capas e botões.
+// desenho: posição, tamanho, cor e opacidade soltos, como no Gfx
+#![allow(clippy::too_many_arguments)]
 use super::*;
 
 fn hash_str(s: &str) -> u32 { let mut h: u32 = 2166136261; for b in s.bytes() { h = (h ^ b as u32).wrapping_mul(16777619); } h }

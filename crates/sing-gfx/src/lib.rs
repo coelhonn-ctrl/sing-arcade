@@ -3,6 +3,8 @@
 //! - Bordas suaves sem MSAA: polígonos ganham uma franja de 1 px; círculos e cantos arredondados usam SDF.
 //! - Texto por campo de distância (SDF): um atlas de 1 MB serve todos os tamanhos.
 //! - Capas em RGB565 (metade da memória de RGBA).
+// primitivas de desenho recebem posição, tamanho, cor e opacidade soltos: agrupar só mudaria a forma das chamadas
+#![allow(clippy::too_many_arguments)]
 use glow::HasContext;
 use std::collections::HashMap;
 use std::rc::Rc;

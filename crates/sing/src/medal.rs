@@ -1,4 +1,6 @@
 //! Medalha hexagonal das conquistas (mesma da central e do aviso dentro do jogo).
+// desenho: posição, tamanho, cor e opacidade soltos, como no Gfx
+#![allow(clippy::too_many_arguments)]
 use sing_gfx::{Gfx, F_BOLD, F_MONO, F_TEXT};
 
 pub const TIER_COLORS: [u32; 4] = [0xC98A5E, 0xC9D1DC, 0xFFC83D, 0xC77DFF];
