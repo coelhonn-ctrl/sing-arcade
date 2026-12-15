@@ -318,6 +318,27 @@ struct Sessao {
 
 fn txt(v: &[u8]) -> String { String::from_utf8_lossy(v).into_owned() }
 
+/// Lista de textos dentro de um JSON; o que não for texto fica de fora.
+fn lista_json(v: &serde_json::Value, k: &str) -> Vec<String> {
+    v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+/// G: a lista de jogos do outro aparelho, uma linha por jogo (sistema, título, tamanho).
+fn jogos_remotos(corpo: &[u8]) -> Vec<JogoRemoto> {
+    txt(corpo).lines().filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        (c.len() >= 3).then(|| JogoRemoto { sys: crate::systems::by_id(c[0]), titulo: c[1].into(), tam: c[2].parse().unwrap_or(0) })
+    }).collect()
+}
+
+/// Um quadro D: número do arquivo e o pedaço.
+fn quadro_dado(id: &[u8; 4], pedaco: &[u8]) -> Vec<u8> {
+    let mut c = Vec::with_capacity(4 + pedaco.len());
+    c.extend_from_slice(id);
+    c.extend_from_slice(pedaco);
+    c
+}
+
 impl Sessao {
     fn nova(mut s: TcpStream, ini: bool, ctx: &Contexto, fim: Arc<AtomicBool>) -> Result<Sessao, String> {
         let (nome, lugar, st, parar, cancelar) = (&ctx.nome, ctx.lugar.clone(), ctx.st.clone(), ctx.parar.clone(), ctx.cancelar.clone());
@@ -490,28 +511,9 @@ impl Sessao {
             b'K' => { self.remoto_ok = true; if self.local_ok && !self.pareado { self.pareou()?; } }
             b'X' => return Err(if corpo.is_empty() { "O outro aparelho cancelou.".into() } else { txt(corpo) }),
             b'U' => self.e().pediu_atualizar = true,
-            b'H' => {
-                let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
-                let lista = |k: &str| -> Vec<String> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
-                let mut e = self.e();
-                e.outro.sistemas = lista("sistemas");
-                e.outro.tipos = lista("tipos");
-                e.outro.wifi = v["wifi"].as_bool().unwrap_or(false);
-                e.outro.com_info = true;
-            }
-            b'G' => {
-                let j: Vec<JogoRemoto> = txt(corpo).lines().filter_map(|l| {
-                    let c: Vec<&str> = l.split('\t').collect();
-                    (c.len() >= 3).then(|| JogoRemoto { sys: crate::systems::by_id(c[0]), titulo: c[1].into(), tam: c[2].parse().unwrap_or(0) })
-                }).collect();
-                self.e().outro.jogos = j;
-            }
-            b'P' if !self.ini => {
-                let p = Plano::de_json(&txt(corpo)).ok_or("Plano inválido do outro aparelho.")?;
-                let mut e = self.e(); e.plano = Some(p.clone()); e.fase = Fase::Proposta;
-                drop(e);
-                self.plano = Some(p);
-            }
+            b'H' => self.recebeu_info(corpo),
+            b'G' => self.e().outro.jogos = jogos_remotos(corpo),
+            b'P' if !self.ini => self.recebeu_plano(corpo)?,
             b'Y' if self.ini => { let mut e = self.e(); e.fase = Fase::Pronto; e.plano = None; e.msg = "O outro aparelho recusou.".into(); }
             b'A' if self.ini => { let enviar = self.plano.as_ref().map(|p| p.enviar).unwrap_or(false); self.comecar(enviar)?; }
             b'M' => self.recebeu_manifesto(corpo)?,
@@ -519,17 +521,37 @@ impl Sessao {
             b'D' => self.dado(corpo)?,
             b'E' => self.fim_arquivo(corpo)?,
             b'F' => return self.fim_lista(),
-            b'R' => {
-                let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
-                let mut e = self.e();
-                e.resumo.copiados = v["copiados"].as_u64().unwrap_or(0) as u32;
-                e.resumo.iguais = v["iguais"].as_u64().unwrap_or(0) as u32;
-                e.resumo.falhas = v["falhas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                return Ok(true);
-            }
+            b'R' => { self.recebeu_relatorio(corpo); return Ok(true); }
             _ => {}
         }
         Ok(false)
+    }
+
+    /// H: o que o outro aparelho aceita receber (sistemas, tipos, redes Wi-Fi).
+    fn recebeu_info(&self, corpo: &[u8]) {
+        let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
+        let mut e = self.e();
+        e.outro.sistemas = lista_json(&v, "sistemas");
+        e.outro.tipos = lista_json(&v, "tipos");
+        e.outro.wifi = v["wifi"].as_bool().unwrap_or(false);
+        e.outro.com_info = true;
+    }
+
+    /// P: a proposta de quem conectou, que a pessoa daqui aceita ou recusa.
+    fn recebeu_plano(&mut self, corpo: &[u8]) -> Result<(), String> {
+        let p = Plano::de_json(&txt(corpo)).ok_or("Plano inválido do outro aparelho.")?;
+        { let mut e = self.e(); e.plano = Some(p.clone()); e.fase = Fase::Proposta; }
+        self.plano = Some(p);
+        Ok(())
+    }
+
+    /// R: o relatório final de quem recebeu.
+    fn recebeu_relatorio(&self, corpo: &[u8]) {
+        let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
+        let mut e = self.e();
+        e.resumo.copiados = v["copiados"].as_u64().unwrap_or(0) as u32;
+        e.resumo.iguais = v["iguais"].as_u64().unwrap_or(0) as u32;
+        e.resumo.falhas = lista_json(&v, "falhas");
     }
 
     /// Plano aceito. `mando`: este aparelho é a origem.
@@ -674,11 +696,9 @@ impl Sessao {
     }
 
     // ---------- quem manda ----------
+    /// N: o outro pediu estes arquivos (e de onde continuar cada um); manda um por um e fecha a lista.
     fn mandar_arquivos(&mut self, corpo: &[u8]) -> Result<(), String> {
-        let pedidos: Vec<(usize, u64)> = txt(corpo).lines().filter_map(|l| {
-            let (a, b) = l.split_once('\t')?;
-            Some((a.parse().ok()?, b.parse().ok()?))
-        }).filter(|(i, d): &(usize, u64)| *i < self.itens.len() && *d <= self.itens[*i].tam).collect();
+        let pedidos = self.ler_pedidos(corpo);
         {
             let mut e = self.e();
             if e.fase != Fase::Transferindo {
@@ -690,50 +710,59 @@ impl Sessao {
         }
         let mut buf = vec![0u8; PEDACO];
         for (idx, desde) in pedidos {
-            let it = self.itens[idx].clone();
-            self.e().atual = it.rel.clone();
-            let mut h = <sha2::Sha256 as sha2::Digest>::new();
-            let id = (idx as u32).to_be_bytes();
-            match &it.origem {
-                Origem::Mem(v) => {
-                    sha2::Digest::update(&mut h, v);
-                    let mut c = id.to_vec(); c.extend_from_slice(v);
-                    self.mandar(b'D', &c)?;
-                    self.e().feito += v.len() as u64;
-                }
-                Origem::Arquivo(p) => {
-                    let mut f = std::fs::File::open(p).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
-                    // o pedaço que o outro já tem entra no SHA-256 sem passar pela rede
-                    let mut lido = 0u64;
-                    while lido < desde {
-                        let k = f.read(&mut buf[..((desde - lido).min(PEDACO as u64)) as usize]).map_err(|e| e.to_string())?;
-                        if k == 0 { break; }
-                        sha2::Digest::update(&mut h, &buf[..k]);
-                        lido += k as u64;
-                    }
-                    let mut total = lido;
-                    loop {
-                        let k = f.read(&mut buf).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
-                        if k == 0 || total >= it.tam { break; }
-                        let k = k.min((it.tam - total) as usize);
-                        sha2::Digest::update(&mut h, &buf[..k]);
-                        let mut c = Vec::with_capacity(4 + k);
-                        c.extend_from_slice(&id);
-                        c.extend_from_slice(&buf[..k]);
-                        self.mandar(b'D', &c)?;
-                        total += k as u64;
-                        self.e().feito += k as u64;
-                        self.atender()?;
-                    }
-                }
-            }
-            let mut c = id.to_vec();
-            c.extend_from_slice(&sha2::Digest::finalize(h));
-            self.mandar(b'E', &c)?;
+            self.mandar_arquivo(idx, desde, &mut buf)?;
             let mut e = self.e(); e.arqs_feitos += 1; e.resumo.bytes = e.feito;
         }
         self.mandar(b'F', b"")?;
         Ok(())
+    }
+
+    /// Linhas "número\tdesde"; só valem itens que existem e posições dentro do arquivo.
+    fn ler_pedidos(&self, corpo: &[u8]) -> Vec<(usize, u64)> {
+        txt(corpo).lines().filter_map(|l| {
+            let (a, b) = l.split_once('\t')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        }).filter(|(i, d): &(usize, u64)| *i < self.itens.len() && *d <= self.itens[*i].tam).collect()
+    }
+
+    /// Manda os pedaços (D) de um item a partir de `desde` e o fim com o SHA-256 do arquivo inteiro (E).
+    fn mandar_arquivo(&mut self, idx: usize, desde: u64, buf: &mut [u8]) -> Result<(), String> {
+        let it = self.itens[idx].clone();
+        self.e().atual = it.rel.clone();
+        let mut h = <sha2::Sha256 as sha2::Digest>::new();
+        let id = (idx as u32).to_be_bytes();
+        match &it.origem {
+            Origem::Mem(v) => {
+                sha2::Digest::update(&mut h, v);
+                self.mandar(b'D', &quadro_dado(&id, v))?;
+                self.e().feito += v.len() as u64;
+            }
+            Origem::Arquivo(p) => {
+                let mut f = std::fs::File::open(p).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
+                // o pedaço que o outro já tem entra no SHA-256 sem passar pela rede
+                let mut lido = 0u64;
+                while lido < desde {
+                    let k = f.read(&mut buf[..((desde - lido).min(PEDACO as u64)) as usize]).map_err(|e| e.to_string())?;
+                    if k == 0 { break; }
+                    sha2::Digest::update(&mut h, &buf[..k]);
+                    lido += k as u64;
+                }
+                let mut total = lido;
+                loop {
+                    let k = f.read(buf).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
+                    if k == 0 || total >= it.tam { break; }
+                    let k = k.min((it.tam - total) as usize);
+                    sha2::Digest::update(&mut h, &buf[..k]);
+                    self.mandar(b'D', &quadro_dado(&id, &buf[..k]))?;
+                    total += k as u64;
+                    self.e().feito += k as u64;
+                    self.atender()?;
+                }
+            }
+        }
+        let mut c = id.to_vec();
+        c.extend_from_slice(&sha2::Digest::finalize(h));
+        self.mandar(b'E', &c)
     }
 
     /// No meio de um arquivo: confere se a pessoa cancelou ou se o outro saiu.
