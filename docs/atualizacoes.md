@@ -19,10 +19,11 @@ plataforma.
 | Android | `*-android-leve.apk` ou `*-android-completo.apk` (o mesmo tipo instalado) | Abre o instalador do Android, que pede confirmação. Na primeira vez o Android pede para liberar "instalar apps desconhecidos" para a Sing Arcade. Mesma chave de assinatura: instala por cima. |
 | Sing OS (R36S) | `*-singos-atualizacao.tar` | Com Wi-Fi, baixa para `.update/` no cartão. O initramfs do Arch R confere o md5 e instala KERNEL e SYSTEM na próxima vez que o aparelho ligar. |
 
-## A chave (repositório privado)
+## A chave (só se o repositório for privado)
 
-O repositório é privado, então cada aparelho guarda uma **chave só de leitura** do GitHub. Ela
-nunca vai no código nem no chat.
+Com o repositório público, **não precisa de chave**: os apps consultam e baixam sem ela (limite do
+GitHub de 60 consultas por hora por rede, longe do que os apps usam). Se o repositório voltar a ser
+privado, cada aparelho precisa de uma **chave só de leitura**, que nunca vai no código nem no chat:
 
 1. Abra https://github.com/settings/personal-access-tokens/new (token "fine-grained").
 2. Nome: `Sing Arcade` (ou um por aparelho). Validade: a que preferir; quando vencer, gere outra.

@@ -1,8 +1,8 @@
 //! Atualização pelo GitHub Releases.
 //!
-//! O repositório é privado: cada aparelho guarda uma chave só de leitura (token fine-grained do
-//! GitHub, só este repositório, "Contents: read") que o dono digita em Configurações → Sobre
-//! (no Sing OS: arquivo `github.txt` no cartão). A chave nunca vai no código.
+//! O repositório é público: a conferência e o download vão sem chave. A chave só leitura do GitHub
+//! (Configurações → Sobre; no Sing OS `github.txt` no cartão) continua aceita, para o caso de o
+//! repositório voltar a ser privado. A chave nunca vai no código.
 //!
 //! Custo mínimo: a central confere no máximo a cada [`INTERVALO_H`] horas (um `stat` num arquivo
 //! de marca quando ainda não deu a hora), na thread de rede que já existe, com uma única chamada
@@ -29,7 +29,6 @@ pub const INTERVALO_H: u64 = 6;
 pub enum Fim {
     /// Ainda não deu a hora de conferir de novo (nada foi feito).
     Cedo,
-    SemChave,
     EmDia,
     /// Release novo sem arquivo para esta plataforma.
     SemArquivo(String),
@@ -117,15 +116,17 @@ fn destino(data: &Path, user: &Path) -> PathBuf {
 /// Endereço da API (trocável só para teste local).
 fn api_base() -> String { std::env::var("SING_TESTE_API").unwrap_or_else(|_| "https://api.github.com".into()) }
 
-fn api(a: &ureq::Agent, url: &str, chave: &str) -> Result<ureq::http::Response<ureq::Body>, (u16, String)> {
-    a.get(url)
-        .header("Authorization", &format!("Bearer {chave}"))
-        .header("Accept", "application/vnd.github+json")
+fn api(a: &ureq::Agent, url: &str, chave: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, (u16, String)> {
+    let mut rq = a.get(url);
+    if let Some(c) = chave { rq = rq.header("Authorization", &format!("Bearer {c}")); }
+    rq.header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
         .map_err(|e| match e {
             ureq::Error::StatusCode(401) => (401, "a chave do GitHub foi recusada (vencida ou apagada?)".into()),
-            ureq::Error::StatusCode(c @ (403 | 404)) => (c, "a chave não dá acesso ao repositório da Sing Arcade".into()),
+            ureq::Error::StatusCode(c @ (403 | 404)) if chave.is_some() => (c, "a chave não dá acesso ao repositório da Sing Arcade".into()),
+            ureq::Error::StatusCode(403) => (403, "o GitHub limitou as consultas; tenta de novo mais tarde".into()),
+            ureq::Error::StatusCode(404) => (404, "repositório não encontrado (ficou privado? ponha a chave)".into()),
             ureq::Error::StatusCode(c) => (c, format!("o GitHub respondeu {c}")),
             _ => (0, "sem internet".into()),
         })
@@ -140,13 +141,14 @@ pub fn conferir(a: &ureq::Agent, data: &Path, user: &Path, bundled: &Path, forca
             .and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() < INTERVALO_H * 3600);
         if recente { return Fim::Cedo; }
     }
-    let Some(chave) = chave(data, user) else { return Fim::SemChave };
+    let chave = chave(data, user);
+    let chave = chave.as_deref();
     let Some(suf) = sufixo(bundled) else { return Fim::EmDia };
 
-    let mut r = match api(a, &format!("{}/repos/{REPO}/releases/latest", api_base()), &chave) {
+    let mut r = match api(a, &format!("{}/repos/{REPO}/releases/latest", api_base()), chave) {
         Ok(r) => r,
         // 404 serve para "sem acesso" e para "ainda não há Release": o repositório responde?
-        Err((404, e)) => return if api(a, &format!("{}/repos/{REPO}", api_base()), &chave).is_ok() { Fim::EmDia } else { Fim::Erro(e) },
+        Err((404, e)) => return if api(a, &format!("{}/repos/{REPO}", api_base()), chave).is_ok() { Fim::EmDia } else { Fim::Erro(e) },
         Err((_, e)) => return Fim::Erro(e),
     };
     let Ok(txt) = r.body_mut().with_config().limit(1 << 20).read_to_string() else { return Fim::Erro("resposta do GitHub cortada".into()) };
@@ -168,17 +170,18 @@ pub fn conferir(a: &ureq::Agent, data: &Path, user: &Path, bundled: &Path, forca
     // Sing OS: o initramfs aplica qualquer .tar da pasta; o nome final só aparece completo e conferido
     let final_ = if cfg!(feature = "kms") { dir.join(format!("SingOS-{ver}.tar")) } else { dir.join(&nome) };
     if !(final_.is_file() && std::fs::metadata(&final_).map(|m| m.len()).unwrap_or(0) == tam) {
-        if let Err(e) = baixar(a, &url, &chave, &dir.join("baixando.part"), &final_, tam, digest.as_deref(), progresso, cancelar) { return Fim::Erro(e); }
+        if let Err(e) = baixar(a, &url, chave, &dir.join("baixando.part"), &final_, tam, digest.as_deref(), progresso, cancelar) { return Fim::Erro(e); }
     }
     aplicar(&ver, &final_, &dir)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn baixar(a: &ureq::Agent, url: &str, chave: &str, tmp: &Path, final_: &Path, tam: u64, digest: Option<&str>, progresso: &AtomicU32, cancelar: &AtomicBool) -> Result<(), String> {
+fn baixar(a: &ureq::Agent, url: &str, chave: Option<&str>, tmp: &Path, final_: &Path, tam: u64, digest: Option<&str>, progresso: &AtomicU32, cancelar: &AtomicBool) -> Result<(), String> {
     use sha2::Digest;
     // a API responde com um redirecionamento para o arquivo; o ureq não repassa a chave para lá
-    let mut r = a.get(url)
-        .header("Authorization", &format!("Bearer {chave}"))
+    let mut rq = a.get(url);
+    if let Some(c) = chave { rq = rq.header("Authorization", &format!("Bearer {c}")); }
+    let mut r = rq
         .header("Accept", "application/octet-stream")
         .config().timeout_global(Some(std::time::Duration::from_secs(3600))).build()
         .call().map_err(|_| "não deu para baixar a atualização".to_string())?;
