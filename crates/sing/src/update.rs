@@ -91,6 +91,7 @@ pub fn mais_nova(nova: &str, atual: &str) -> bool { partes(nova) > partes(atual)
 
 /// Fim do nome do arquivo do Release que serve a esta plataforma.
 fn sufixo(bundled: &Path) -> Option<&'static str> {
+    if let Ok(t) = std::env::var("SING_TESTE_SUFIXO") { return Some(Box::leak(t.into_boxed_str())); }
     if cfg!(feature = "kms") { return Some("-singos-atualizacao.tar"); }
     if cfg!(windows) { return Some("-windows-atualizacao.zip"); }
     if cfg!(target_os = "android") {
@@ -112,6 +113,9 @@ fn destino(data: &Path, user: &Path) -> PathBuf {
 }
 
 // ---------------------------------------------------------------- conferir e baixar
+
+/// Endereço da API (trocável só para teste local).
+fn api_base() -> String { std::env::var("SING_TESTE_API").unwrap_or_else(|_| "https://api.github.com".into()) }
 
 fn api(a: &ureq::Agent, url: &str, chave: &str) -> Result<ureq::http::Response<ureq::Body>, (u16, String)> {
     a.get(url)
@@ -139,10 +143,10 @@ pub fn conferir(a: &ureq::Agent, data: &Path, user: &Path, bundled: &Path, forca
     let Some(chave) = chave(data, user) else { return Fim::SemChave };
     let Some(suf) = sufixo(bundled) else { return Fim::EmDia };
 
-    let mut r = match api(a, &format!("https://api.github.com/repos/{REPO}/releases/latest"), &chave) {
+    let mut r = match api(a, &format!("{}/repos/{REPO}/releases/latest", api_base()), &chave) {
         Ok(r) => r,
         // 404 serve para "sem acesso" e para "ainda não há Release": o repositório responde?
-        Err((404, e)) => return if api(a, &format!("https://api.github.com/repos/{REPO}"), &chave).is_ok() { Fim::EmDia } else { Fim::Erro(e) },
+        Err((404, e)) => return if api(a, &format!("{}/repos/{REPO}", api_base()), &chave).is_ok() { Fim::EmDia } else { Fim::Erro(e) },
         Err((_, e)) => return Fim::Erro(e),
     };
     let Ok(txt) = r.body_mut().with_config().limit(1 << 20).read_to_string() else { return Fim::Erro("resposta do GitHub cortada".into()) };
@@ -291,6 +295,28 @@ mod tests {
         assert_eq!(achar_chave("chave=\n"), None);
         assert_eq!(achar_chave("olá mundo"), None);
     }
+    /// Ponta a ponta contra um servidor falso (scripts/teste-atualizacao.py): conferir → baixar →
+    /// conferir sha256 → deixar pronto. Rodar com SING_TESTE_API=http://127.0.0.1:PORTA.
+    #[test]
+    #[ignore]
+    fn ponta_a_ponta() {
+        let t = std::env::temp_dir().join(format!("sing-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(&t).unwrap();
+        assert!(guardar_chave(&t, "github_pat_TESTE0123456789abcdefghij"));
+        let a: ureq::Agent = ureq::Agent::config_builder().build().into();
+        let (p, c) = (AtomicU32::new(0), AtomicBool::new(false));
+        match conferir(&a, &t, &t, &t, false, &p, &c) {
+            Fim::Pronta(v, f) => { assert_eq!(v, "9.9.9"); assert_eq!(std::fs::read(f).unwrap(), b"pacote-novo"); }
+            Fim::Erro(e) => panic!("erro: {e}"),
+            _ => panic!("esperava Pronta"),
+        }
+        assert_eq!(p.load(Ordering::Relaxed), 10000);
+        // logo em seguida: não confere de novo (intervalo)
+        assert!(matches!(conferir(&a, &t, &t, &t, false, &p, &c), Fim::Cedo));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     #[test]
     fn troca_no_windows() {
         let t = std::env::temp_dir().join(format!("sing-upd-{}", std::process::id()));
