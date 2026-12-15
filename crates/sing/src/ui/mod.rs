@@ -115,7 +115,7 @@ pub struct Central {
     // perfis
     profiles: Vec<crate::profiles::Profile>, prof: usize, pdata: PathBuf,
     prof_sel: usize, prof_manage: bool, prof_edit: Option<usize>, prof_from: Sc, prof_btn: i32, text_for: usize, prof_start: bool, upd_runs_seen: u32, upd_forced: bool, upd_pending: bool, upd_scroll: usize,
-    toast: String, toast_until: f64,
+    toast: String, toast_until: f64, toast_from: f64,
     tc: Touch, tc_target: Tg,
     hits: Vec<Hit>,
     held: [[i32; 2]; MAX_PADS],
@@ -158,10 +158,9 @@ impl Central {
         let prof = crate::profiles::current(&data, &profs);
         let pdata = crate::profiles::dir(&data, &profs[prof].id);
         let _ = std::fs::create_dir_all(&pdata);
-        let back_from_game = match p.launch_result() {
-            Some(r) => { lib.apply_result(&r); crate::profiles::record(&pdata, &r); true }
-            None => false,
-        };
+        let resultado = p.launch_result();
+        if let Some(r) = &resultado { lib.apply_result(r); crate::profiles::record(&pdata, r); }
+        let back_from_game = resultado.is_some();
         let net = Net::start(NetCtx { data: data.clone(), bundled: p.paths.bundled_cores.clone(), user: p.user_dir(), lib: lib.clone() });
         // atualização: apaga sobras da última troca e confere o GitHub (sozinho, no máximo a cada 6 h)
         crate::update::limpar_sobras();
@@ -192,7 +191,7 @@ impl Central {
             ach_queue: 0, ach_user: None, ach_banners: VecDeque::new(), ach_banner_t: 0.0, ach_from: Sc::Home,
             profiles: profs, prof, pdata, prof_sel: prof, prof_manage: false, prof_edit: None, prof_from: Sc::Home, prof_btn: -1, text_for: 0, upd_runs_seen: 0, upd_forced: false, upd_pending: false, upd_scroll: 0,
             prof_start: !back_from_game && std::env::var_os("SING_TESTE_LAYOUT").is_none(),
-            toast: String::new(), toast_until: 0.0,
+            toast: String::new(), toast_until: 0.0, toast_from: 0.0,
             tc: Touch::default(), tc_target: Tg::None, hits: Vec::with_capacity(400),
             held: [[0; 2]; MAX_PADS], scanned: false,
             layout_test: std::env::var_os("SING_TESTE_LAYOUT").is_some(), overlaps: Vec::new(),
@@ -203,6 +202,12 @@ impl Central {
         };
         c.check_game_exit(p);
         c.rebuild_lists();
+        // o jogo não abriu ou o emulador travou: a pessoa precisa saber o porquê, não só ver a central voltar
+        if let Some(erro) = resultado.as_deref().filter(|r| crate::json_str(r, "reason").as_deref() == Some("error")).and_then(|r| crate::json_str(r, "error")) {
+            let jogo = resultado.as_deref().and_then(|r| crate::json_str(r, "path")).and_then(|p| std::path::Path::new(&p).file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+            c.registrar_diagnostico(&format!("{jogo}: {erro}"));
+            c.show_toast(&erro, 9.0);
+        }
         c.lib_seen = c.lib.version();
         if let Some(&(g, _)) = c.recs.first() { let a = SYSTEMS[c.games[g].sys].accent; c.accent_to = a; }
         c.accent = c.accent_to;
@@ -242,12 +247,10 @@ impl Central {
         }
         let _ = std::fs::write(&seen, newest.to_string());
         if let Some((when, why, extra)) = report {
-            use std::io::Write;
-            if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(self.data.join("diagnostico.txt")) {
-                let _ = writeln!(fh, "{when}\t{why}\t{}", extra.replace(['\t', '\n'], " "));
-            }
-            self.toast = format!("O último jogo fechou sozinho: {why}. O progresso salvo automaticamente continua lá.");
-            self.toast_until = self.t + 9.0;
+            self.registrar_linha(&format!("{when}\t{why}\t{}", extra.replace(['\t', '\n'], " ")));
+            let auto = if self.lib.settings().autosave { " O progresso salvo automaticamente continua lá." } else { "" };
+            let m = format!("O último jogo fechou sozinho: {why}.{auto}");
+            self.show_toast(&m, 9.0);
             self.wake(0.5);
         }
     }
@@ -257,7 +260,25 @@ impl Central {
         if self.hits.len() < 400 { self.hits.push(Hit { x, y, w, h, act, arg }); }
     }
     fn wake(&mut self, secs: f64) { if self.t + secs > self.wake_until { self.wake_until = self.t + secs; } }
-    fn show_toast(&mut self, m: &str, s: f64) { self.toast = m.into(); self.toast_until = self.t + s; self.wake(0.4); }
+    /// Uma linha em diagnostico.txt (aparece em Configurações → Sobre), com a data de agora.
+    fn registrar_diagnostico(&mut self, texto: &str) {
+        let ts = crate::library::now();
+        let s = ts.rem_euclid(86400);
+        let when = fmt_date(ts) + &format!(" {:02}:{:02} UTC", s / 3600, s % 3600 / 60);
+        self.registrar_linha(&format!("{when}\t{}", texto.replace(['\t', '\n'], " ")));
+    }
+
+    /// Acrescenta ao diagnostico.txt guardando só as últimas 100 linhas (não cresce para sempre).
+    fn registrar_linha(&mut self, linha: &str) {
+        let f = self.data.join("diagnostico.txt");
+        let antes = std::fs::read_to_string(&f).unwrap_or_default();
+        let mut v: Vec<&str> = antes.lines().collect();
+        v.push(linha);
+        let ini = v.len().saturating_sub(100);
+        let _ = sing_libretro::gravar_atomico(&f, v[ini..].iter().map(|l| format!("{l}\n")).collect::<String>().as_bytes());
+    }
+
+    fn show_toast(&mut self, m: &str, s: f64) { self.toast = m.into(); self.toast_from = self.t; self.toast_until = self.t + s; self.wake(0.4); }
     fn cur_sys(&self) -> Option<usize> { if self.tab > 0 && self.tab <= self.tabs_sys.len() { Some(self.tabs_sys[self.tab - 1]) } else { None } }
     fn sys_accent(s: Option<usize>) -> u32 { s.map(|s| SYSTEMS[s].accent).unwrap_or(DEFAULT_ACCENT) }
     fn set_accent(&mut self, c: u32) {
@@ -1470,13 +1491,24 @@ impl Central {
         let left = self.toast_until - self.t;
         if left <= 0.0 || self.toast.is_empty() { return; }
         let u = self.u;
-        let a = (ease_out((self.t - (self.toast_until - 2.5)) / 0.25)).min((left / 0.3).min(1.0)) as f32;
-        let tw = g.text_w(F_TEXT, 12.5 * u, &self.toast, 0.0);
-        let (h, w) = (36.0 * u, tw + 50.0 * u);
+        let a = (ease_out((self.t - self.toast_from) / 0.25)).min((left / 0.3).min(1.0)) as f32;
+        // aviso comprido (erro do jogo, motivo do fechamento) quebra em linhas em vez de sair da tela
+        let max_w = (self.w - self.padl - self.padr - 50.0 * u).max(120.0 * u);
+        let mut linhas: Vec<String> = Vec::new();
+        for palavra in self.toast.split(' ') {
+            match linhas.last_mut() {
+                Some(l) if g.text_w(F_TEXT, 12.5 * u, &format!("{l} {palavra}"), 0.0) <= max_w => { l.push(' '); l.push_str(palavra); }
+                _ => linhas.push(palavra.to_string()),
+            }
+        }
+        let tw = linhas.iter().map(|l| g.text_w(F_TEXT, 12.5 * u, l, 0.0)).fold(0.0f32, f32::max);
+        let (h, w) = (36.0 * u + (linhas.len().max(1) - 1) as f32 * 18.0 * u, tw + 50.0 * u);
         let (x, y) = (self.w - self.padr - w, self.h - h - 18.0 * u + (1.0 - a) * 8.0 * u);
         g.para(x, y, w, h, 10.0 * u, SURF2, a * 0.97);
         g.para(x, y, 14.0 * u, h, 10.0 * u, self.accent, a);
-        g.text(F_TEXT, 12.5 * u, x + 28.0 * u, y + h / 2.0 + 4.5 * u, TEXT, a, &self.toast, 0.0);
+        for (i, l) in linhas.iter().enumerate() {
+            g.text(F_TEXT, 12.5 * u, x + 28.0 * u, y + 22.5 * u + i as f32 * 18.0 * u, TEXT, a, l, 0.0);
+        }
         self.wake(0.1);
     }
 

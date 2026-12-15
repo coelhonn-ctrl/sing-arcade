@@ -31,7 +31,7 @@ pub fn load(data: &Path) -> Vec<Profile> {
 pub fn save(data: &Path, v: &[Profile]) {
     let mut s = String::new();
     for p in v { s += &format!("{}\t{}\t{:06X}\t{}\n", p.id, clean(&p.name), p.color, p.shape); }
-    let _ = std::fs::write(data.join("perfis.txt"), s);
+    let _ = sing_libretro::gravar_atomico(&data.join("perfis.txt"), s.as_bytes());
 }
 
 pub fn current(data: &Path, v: &[Profile]) -> usize {
@@ -39,7 +39,7 @@ pub fn current(data: &Path, v: &[Profile]) -> usize {
     v.iter().position(|p| p.id == id.trim()).unwrap_or(0)
 }
 
-pub fn set_current(data: &Path, id: &str) { let _ = std::fs::write(data.join("perfil-atual.txt"), id); }
+pub fn set_current(data: &Path, id: &str) { let _ = sing_libretro::gravar_atomico(&data.join("perfil-atual.txt"), id.as_bytes()); }
 
 /// Pasta de dados do perfil (conquistas, conta, tempo jogado).
 pub fn dir(data: &Path, id: &str) -> PathBuf {
@@ -96,7 +96,7 @@ pub fn record(pdata: &Path, result_json: &str) {
     }
     let _ = std::fs::create_dir_all(pdata);
     let s: String = v.iter().map(|p| format!("{}\t{}\t{}\t{}\n", p.path, p.seconds, p.sessions, p.last)).collect();
-    let _ = std::fs::write(pdata.join("jogado.tsv"), s);
+    let _ = sing_libretro::gravar_atomico(&pdata.join("jogado.tsv"), s.as_bytes());
 }
 
 #[cfg(test)]

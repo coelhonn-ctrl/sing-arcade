@@ -33,39 +33,29 @@ pub mod medir {
     }
 }
 
-/// Lê um texto de um JSON simples ({"chave":"valor"}), com escapes.
+/// Lê um texto de um objeto JSON ({"chave":"valor"}).
+/// Antes procurava `"chave"` no texto: em {"reason":"error","error":"..."} achava o valor "error"
+/// no lugar da chave e a mensagem do erro sumia. Agora o JSON é lido de verdade.
 pub fn json_str(js: &str, key: &str) -> Option<String> {
-    let pat = format!("\"{key}\"");
-    let i = js.find(&pat)? + pat.len();
-    let rest = js[i..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    let mut out = String::new();
-    let mut it = rest.chars();
-    while let Some(c) = it.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match it.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                'u' => {
-                    let h: String = it.by_ref().take(4).collect();
-                    out.push(char::from_u32(u32::from_str_radix(&h, 16).ok()?).unwrap_or('?'));
-                }
-                o => out.push(o),
-            },
-            c => out.push(c),
-        }
-    }
-    None
+    serde_json::from_str::<serde_json::Value>(js.trim()).ok()?.get(key)?.as_str().map(String::from)
 }
 
-/// Lê um número de um JSON simples.
+/// Lê um número de um objeto JSON.
 pub fn json_num(js: &str, key: &str) -> Option<f64> {
-    let pat = format!("\"{key}\"");
-    let i = js.find(&pat)? + pat.len();
-    let rest = js[i..].trim_start().strip_prefix(':')?.trim_start();
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))).unwrap_or(rest.len());
-    rest[..end].parse().ok()
+    serde_json::from_str::<serde_json::Value>(js.trim()).ok()?.get(key)?.as_f64()
+}
+
+#[cfg(test)]
+mod tests_json {
+    #[test]
+    fn chave_igual_a_valor() {
+        let j = r#"{"path":"C:\\jogos\\a \"b\".sfc","seconds":12.5,"reason":"error","errorKind":"core","error":"núcleo travou"}"#;
+        assert_eq!(super::json_str(j, "error").as_deref(), Some("núcleo travou"));
+        assert_eq!(super::json_str(j, "reason").as_deref(), Some("error"));
+        assert_eq!(super::json_str(j, "path").as_deref(), Some("C:\\jogos\\a \"b\".sfc"));
+        assert_eq!(super::json_num(j, "seconds"), Some(12.5));
+        assert_eq!(super::json_str("lixo", "path"), None);
+    }
 }
 
 /// Texto com escapes para JSON.
