@@ -44,17 +44,19 @@ pub struct NetState {
     pub ach_msg: Mutex<String>,
     pub ach_busy: AtomicBool,
     /// atualização do app: 0 nada, 1 conferindo, 2 baixando, 3 em dia, 4 instalada (Windows),
-    /// 5 pronta para instalar (Android/Sing OS), 6 erro, 8 Release sem arquivo daqui
+    /// 5 pronta para instalar (Android/Sing OS), 6 erro, 8 Release sem arquivo daqui,
+    /// 9 versão nova à espera da decisão (`upd_offer`)
     pub upd_state: AtomicU32,
     pub upd_progress: AtomicU32,
     /// muda a cada conferência que terminou (a central mostra o aviso uma vez)
     pub upd_runs: AtomicU32,
     pub upd_msg: Mutex<String>,
     pub upd_file: Mutex<Option<PathBuf>>,
+    pub upd_offer: Mutex<Option<crate::update::Oferta>>,
     cancel: AtomicBool,
 }
 
-enum Job { Covers { sys: Option<usize>, force: bool }, Core(String), CoreAll(Vec<String>), Cheevos(PathBuf), Login(String, String, PathBuf), Update(bool) }
+enum Job { Covers { sys: Option<usize>, force: bool }, Core(String), CoreAll(Vec<String>), Cheevos(PathBuf), Login(String, String, PathBuf), Update(bool), UpdateInstall }
 
 pub struct Net {
     pub st: Arc<NetState>,
@@ -383,11 +385,20 @@ impl Net {
                         *st2.ach_msg.lock().unwrap() = m;
                         st2.ach_runs.fetch_add(1, Ordering::Release);
                     }
-                    Job::Update(force) => {
+                    job @ (Job::Update(_) | Job::UpdateInstall) => {
                         use crate::update::Fim;
                         st2.upd_state.store(1, Ordering::Release);
                         st2.upd_progress.store(0, Ordering::Relaxed);
-                        let fim = crate::update::conferir(&a, &ctx.data, &ctx.user, &ctx.bundled, force, &st2.upd_progress, &st2.cancel);
+                        let fim = match job {
+                            Job::Update(force) => {
+                                let auto = ctx.lib.data.lock().unwrap().set.auto_update;
+                                crate::update::conferir(&a, &ctx.data, &ctx.user, &ctx.bundled, force, auto, &st2.upd_progress, &st2.cancel)
+                            }
+                            _ => match st2.upd_offer.lock().unwrap().clone() {
+                                Some(of) => crate::update::instalar(&a, &ctx.data, &ctx.user, &of, &st2.upd_progress, &st2.cancel),
+                                None => Fim::Cedo,
+                            },
+                        };
                         let (k, m) = match fim {
                             Fim::Cedo => (0, String::new()),
                             Fim::EmDia => (3, format!("Sing Arcade {} é a mais nova", crate::update::VERSAO)),
@@ -396,6 +407,11 @@ impl Net {
                             Fim::Pronta(v, f) => {
                                 *st2.upd_file.lock().unwrap() = Some(f);
                                 (5, if cfg!(feature = "kms") { format!("Sing OS {v} baixado. Instala sozinho quando você ligar de novo") } else { format!("Sing Arcade {v} baixada. Toque em Instalar") })
+                            }
+                            Fim::Disponivel(of) => {
+                                let m = format!("Sing Arcade {} disponível", of.ver);
+                                *st2.upd_offer.lock().unwrap() = Some(of);
+                                (9, m)
                             }
                             Fim::Erro(e) => (6, format!("Atualização: {e}")),
                         };
@@ -466,6 +482,11 @@ impl Net {
             return;
         }
         let _ = self.tx.send(Job::Update(force));
+    }
+    /// Baixa e aplica a versão que a pessoa aceitou (a da última oferta).
+    pub fn update_install(&self) {
+        self.st.upd_state.store(1, Ordering::Release);
+        let _ = self.tx.send(Job::UpdateInstall);
     }
     pub fn cancel(&self) { self.st.cancel.store(true, Ordering::Relaxed); }
 }

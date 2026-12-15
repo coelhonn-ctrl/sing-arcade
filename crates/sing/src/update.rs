@@ -36,7 +36,30 @@ pub enum Fim {
     Instalada(String),
     /// Android/Sing OS: arquivo baixado e pronto (`caminho`).
     Pronta(String, PathBuf),
+    /// Versão nova encontrada, à espera da escolha da pessoa (atualização automática desligada).
+    Disponivel(Oferta),
     Erro(String),
+}
+
+/// Versão nova à espera da decisão: o que baixar e o que mudou desde a instalada.
+#[derive(Clone, Debug, Default)]
+pub struct Oferta {
+    pub ver: String,
+    nome: String,
+    url: String,
+    tam: u64,
+    digest: Option<String>,
+    /// O que mudou da versão instalada até a nova (todas as versões no meio), já em texto simples.
+    pub novidades: Vec<String>,
+}
+
+impl Oferta {
+    /// Só para a tela de teste (SING_TESTE_TELA=atualizacao).
+    pub fn exemplo() -> Oferta {
+        let mut n = notas_de("0.5.3", "- Atualização pergunta antes e mostra o que mudou\n- Opção Atualizar sozinho em Configurações → Sobre");
+        n.extend(notas_de("0.5.2", "- Salvamento automático a cada 5 minutos, com escolha ao reabrir o jogo\n- Correções no menu de pausa"));
+        Oferta { ver: "0.5.3".into(), novidades: n, ..Default::default() }
+    }
 }
 
 // ---------------------------------------------------------------- chave
@@ -132,9 +155,11 @@ fn api(a: &ureq::Agent, url: &str, chave: Option<&str>) -> Result<ureq::http::Re
         })
 }
 
-/// Confere o Release mais novo e, se for o caso, baixa e aplica.
+/// Confere o Release mais novo. Com `auto`, já baixa e aplica; sem, devolve a oferta com as
+/// novidades para a pessoa decidir (ver [`instalar`]).
 /// `forcar` ignora o intervalo. `progresso` vai de 0 a 10000 durante o download.
-pub fn conferir(a: &ureq::Agent, data: &Path, user: &Path, bundled: &Path, forcar: bool, progresso: &AtomicU32, cancelar: &AtomicBool) -> Fim {
+#[allow(clippy::too_many_arguments)]
+pub fn conferir(a: &ureq::Agent, data: &Path, user: &Path, bundled: &Path, forcar: bool, auto: bool, progresso: &AtomicU32, cancelar: &AtomicBool) -> Fim {
     let marca = data.join("atualizacao-marca");
     if !forcar {
         let recente = std::fs::metadata(&marca).and_then(|m| m.modified()).ok()
@@ -160,19 +185,62 @@ pub fn conferir(a: &ureq::Agent, data: &Path, user: &Path, bundled: &Path, forca
     let Some(asset) = j["assets"].as_array().and_then(|v| v.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(suf)))) else {
         return Fim::SemArquivo(ver);
     };
-    let nome = asset["name"].as_str().unwrap_or("atualizacao").to_string();
-    let url = asset["url"].as_str().unwrap_or_default().to_string();
-    let tam = asset["size"].as_u64().unwrap_or(0);
-    let digest = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase);
+    let mut of = Oferta {
+        ver: ver.clone(),
+        nome: asset["name"].as_str().unwrap_or("atualizacao").to_string(),
+        url: asset["url"].as_str().unwrap_or_default().to_string(),
+        tam: asset["size"].as_u64().unwrap_or(0),
+        digest: asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase),
+        novidades: Vec::new(),
+    };
+    if auto { return instalar(a, data, user, &of, progresso, cancelar); }
+    // só quando vai perguntar: uma chamada a mais para juntar as notas das versões no meio
+    of.novidades = novidades(a, chave, &ver).unwrap_or_else(|| notas_de(&ver, j["body"].as_str().unwrap_or("")));
+    Fim::Disponivel(of)
+}
 
+/// Baixa e aplica uma versão já encontrada por [`conferir`].
+pub fn instalar(a: &ureq::Agent, data: &Path, user: &Path, of: &Oferta, progresso: &AtomicU32, cancelar: &AtomicBool) -> Fim {
+    let chave = chave(data, user);
     let dir = destino(data, user);
     let _ = std::fs::create_dir_all(&dir);
     // Sing OS: o initramfs aplica qualquer .tar da pasta; o nome final só aparece completo e conferido
-    let final_ = if cfg!(feature = "kms") { dir.join(format!("SingOS-{ver}.tar")) } else { dir.join(&nome) };
-    if !(final_.is_file() && std::fs::metadata(&final_).map(|m| m.len()).unwrap_or(0) == tam) {
-        if let Err(e) = baixar(a, &url, chave, &dir.join("baixando.part"), &final_, tam, digest.as_deref(), progresso, cancelar) { return Fim::Erro(e); }
+    let final_ = if cfg!(feature = "kms") { dir.join(format!("SingOS-{}.tar", of.ver)) } else { dir.join(&of.nome) };
+    if !(final_.is_file() && std::fs::metadata(&final_).map(|m| m.len()).unwrap_or(0) == of.tam) {
+        if let Err(e) = baixar(a, &of.url, chave.as_deref(), &dir.join("baixando.part"), &final_, of.tam, of.digest.as_deref(), progresso, cancelar) { return Fim::Erro(e); }
     }
-    aplicar(&ver, &final_, &dir)
+    aplicar(&of.ver, &final_, &dir)
+}
+
+/// O que mudou de [`VERSAO`] até `nova`: as notas de cada Release no meio, da mais nova para a mais velha.
+fn novidades(a: &ureq::Agent, chave: Option<&str>, nova: &str) -> Option<Vec<String>> {
+    let mut r = api(a, &format!("{}/repos/{REPO}/releases?per_page=30", api_base()), chave).ok()?;
+    let txt = r.body_mut().with_config().limit(2 << 20).read_to_string().ok()?;
+    let j: serde_json::Value = serde_json::from_str(&txt).ok()?;
+    let mut rels: Vec<(String, String)> = j.as_array()?.iter()
+        .filter(|x| !x["draft"].as_bool().unwrap_or(false) && !x["prerelease"].as_bool().unwrap_or(false))
+        .map(|x| (x["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string(), x["body"].as_str().unwrap_or("").to_string()))
+        .filter(|(v, _)| mais_nova(v, VERSAO) && !mais_nova(v, nova))
+        .collect();
+    rels.sort_by(|a, b| partes(&b.0).cmp(&partes(&a.0)));
+    let out: Vec<String> = rels.iter().flat_map(|(v, b)| notas_de(v, b)).collect();
+    (!out.is_empty()).then_some(out)
+}
+
+/// Notas de um Release em linhas simples: "Versão X" e os itens da lista, sem marcação.
+fn notas_de(ver: &str, corpo: &str) -> Vec<String> {
+    let limpa = |l: &str| l.replace("**", "").replace('`', "").replace("__", "").trim().to_string();
+    let mut itens: Vec<String> = corpo.lines().map(str::trim)
+        .filter_map(|l| l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")))
+        .map(|l| format!("• {}", limpa(l))).collect();
+    if itens.is_empty() {
+        // sem lista: as primeiras frases que não são tabela nem título
+        itens = corpo.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('|') && !l.starts_with('#'))
+            .take(3).map(limpa).collect();
+    }
+    let mut out = vec![format!("Versão {ver}")];
+    out.extend(itens);
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -292,6 +360,12 @@ mod tests {
         assert!(!mais_nova("0.4.9", "0.5.0"));
     }
     #[test]
+    fn notas() {
+        let n = notas_de("0.5.2", "Intro **forte**.\n\n| a | b |\n\nNovidades:\n- Pergunta antes de **atualizar**\n* mostra `o que mudou`\n");
+        assert_eq!(n, vec!["Versão 0.5.2", "• Pergunta antes de atualizar", "• mostra o que mudou"]);
+        assert_eq!(notas_de("1.0.0", "# Título\nSó texto."), vec!["Versão 1.0.0", "Só texto."]);
+    }
+    #[test]
     fn chaves() {
         assert_eq!(achar_chave("github_pat_11ABCDEFG0123456789_abcdefXYZ\n").as_deref(), Some("github_pat_11ABCDEFG0123456789_abcdefXYZ"));
         assert_eq!(achar_chave("# comentário\nchave = ghp_abcdefghijklmnopqrstuvwxyz0123\n").as_deref(), Some("ghp_abcdefghijklmnopqrstuvwxyz0123"));
@@ -309,14 +383,23 @@ mod tests {
         assert!(guardar_chave(&t, "github_pat_TESTE0123456789abcdefghij"));
         let a: ureq::Agent = ureq::Agent::config_builder().build().into();
         let (p, c) = (AtomicU32::new(0), AtomicBool::new(false));
-        match conferir(&a, &t, &t, &t, false, &p, &c) {
+        match conferir(&a, &t, &t, &t, false, true, &p, &c) {
             Fim::Pronta(v, f) => { assert_eq!(v, "9.9.9"); assert_eq!(std::fs::read(f).unwrap(), b"pacote-novo"); }
             Fim::Erro(e) => panic!("erro: {e}"),
             _ => panic!("esperava Pronta"),
         }
         assert_eq!(p.load(Ordering::Relaxed), 10000);
         // logo em seguida: não confere de novo (intervalo)
-        assert!(matches!(conferir(&a, &t, &t, &t, false, &p, &c), Fim::Cedo));
+        assert!(matches!(conferir(&a, &t, &t, &t, false, true, &p, &c), Fim::Cedo));
+        // perguntando: devolve a oferta com as novidades das versões no meio, sem baixar
+        match conferir(&a, &t, &t, &t, true, false, &p, &c) {
+            Fim::Disponivel(of) => {
+                assert_eq!(of.ver, "9.9.9");
+                assert_eq!(of.novidades, vec!["Versão 9.9.9", "• Coisa nova", "Versão 9.9.8", "• Correção do meio"]);
+                assert!(matches!(instalar(&a, &t, &t, &of, &p, &c), Fim::Pronta(..)));
+            }
+            _ => panic!("esperava Disponivel"),
+        }
         let _ = std::fs::remove_dir_all(&t);
     }
 
