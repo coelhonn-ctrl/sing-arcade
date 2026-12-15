@@ -1,0 +1,10 @@
+[package]
+name = "sing-cheevos"
+version = "0.4.2"
+edition = "2021"
+description = "Conquistas do RetroAchievements (rcheevos) para o Sing Arcade"
+
+[dependencies]
+
+[build-dependencies]
+cc = "1"

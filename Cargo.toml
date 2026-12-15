@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/sing-cheevos", "crates/sing-libretro", "crates/sing-gfx", "crates/sing", "crates/sing-init"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+license = "uso-pessoal"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

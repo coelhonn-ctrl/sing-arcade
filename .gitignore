@@ -1,0 +1,11 @@
+/target
+/android/saida
+/android/nucleos
+*.jks
+*.keystore
+*.apk
+*.zip
+*.img
+SYSTEM
+/sing-os/trabalho
+/sing-os-trabalho

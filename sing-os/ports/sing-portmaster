@@ -1,0 +1,19 @@
+#!/bin/bash
+# Abre o PortMaster (a loja de ports). Na primeira vez instala no cartão, em roms/ports/PortMaster,
+# o mesmo lugar do ArkOS/ROCKNIX/Arch R: ports instalados por ele aparecem na central como "Ports".
+ZIP=/usr/share/sing/PortMaster.zip
+PM=/roms/ports/PortMaster
+mkdir -p /roms/ports
+instalar() { unzip -o -q "$ZIP" -d /roms/ports/ && echo "PortMaster instalado do sistema"; }
+if [ ! -s "$PM/pugwash" ] || [ ! -s "$PM/version" ] || [ ! -s "$PM/control.txt" ]; then
+  instalar || { echo "não consegui abrir $ZIP"; exit 1; }
+else
+  # a versão que veio no sistema é mais nova que a do cartão (sem internet ele não se atualiza)
+  B=$(unzip -p "$ZIP" PortMaster/version 2>/dev/null | tr -d '\r\n')
+  I=$(tr -d '\r\n\000' < "$PM/version")
+  if [ -n "$B" ] && [[ "$I" < "$B" ]]; then instalar; fi
+fi
+cp /usr/share/sing/mod_SingOS.txt "$PM/mod_SingOS.txt"
+chmod +x "$PM"/PortMaster.sh "$PM"/pugwash "$PM"/harbourmaster 2>/dev/null
+mkdir -p /roms/ports/autoinstall
+cd "$PM" && exec ./PortMaster.sh

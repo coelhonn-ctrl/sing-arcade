@@ -1,0 +1,11 @@
+[package]
+name = "sing-libretro"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+libloading = "0.8"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+cc = "1"

@@ -1,0 +1,18 @@
+#!/bin/bash
+#
+# Sing OS (Sing Arcade para R36S e parecidos).
+# Lido pelo control.txt do PortMaster: [ -f "${controlfolder}/mod_${CFW_NAME}.txt" ] && source ...
+# Tudo roda como root, direto na tela (KMS), sem compositor: nada de sway/weston para esperar.
+
+PORT_32BIT="${PORT_32BIT:-"N"}"
+
+# Godot
+GODOT2_OPTS="-r ${DISPLAY_WIDTH}x${DISPLAY_HEIGHT} -f"
+GODOT_OPTS="--resolution ${DISPLAY_WIDTH}x${DISPLAY_HEIGHT} -f"
+
+pm_platform_helper() {
+    type pm_message_close >/dev/null 2>&1 && pm_message_close
+    if [ -e "$PM_PIPE" ]; then
+        PortMasterDialogExit
+    fi
+}

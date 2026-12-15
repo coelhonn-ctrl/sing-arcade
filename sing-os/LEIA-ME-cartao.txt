@@ -1,0 +1,11 @@
+SING OS — cartão de boot
+
+Partição SING (esta): sistema. Não apague KERNEL, SYSTEM, boot.scr nem as pastas dtbs/extlinux.
+  overlays/mipi-panel.dtbo  -> arquivo da tela da sua placa (veja overlays/LEIA-ME.txt)
+  extlinux/                 -> extlinux.conf.soysauce e extlinux.conf.r33s para esses modelos
+
+Partição SING_DADOS (a outra, exFAT, abre em qualquer PC):
+  roms/<console>/   seus jogos (nes, snes, megadrive, gba, gb, gbc, psx, n64, psp, nds, ...)
+  bios/             arquivos de BIOS
+  saves/ estados/   jogos salvos
+  .sing/            configurações e registros (sing-init.log, sing-arcade.log)

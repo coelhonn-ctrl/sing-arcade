@@ -1,0 +1,30 @@
+# Núcleos que vão no Sing OS para R36S (pacotes do Arch R, já compilados para ARM64).
+# Escolhidos para rodar bem num Cortex-A35 1,4 GHz + Mali-G31. Um por linha.
+fceumm-lr            # NES
+snes9x2010-lr        # SNES (leve)
+snes9x-lr            # SNES (completo, para jogos com chip extra)
+picodrive-lr         # Mega Drive, Master System, Game Gear, Sega CD, 32X
+genesis-plus-gx-lr   # Mega Drive (precisão)
+gambatte-lr          # Game Boy / Color
+gpsp-lr              # Game Boy Advance (recompilador ARM64)
+mgba-lr              # Game Boy Advance (compatibilidade)
+pcsx_rearmed-lr      # PlayStation
+mupen64plus-nx-lr    # Nintendo 64
+parallel-n64-lr      # Nintendo 64 (alternativa)
+ppsspp-lr            # PSP (jogos leves)
+melonds-ds-lr        # Nintendo DS
+flycast-lr           # Dreamcast
+fbneo-lr             # Arcade e Neo Geo
+mame2003-plus-lr     # Arcade
+beetle-pce-fast-lr   # PC Engine / CD
+beetle-wswan-lr      # WonderSwan
+beetle-ngp-lr        # Neo Geo Pocket
+handy-lr             # Atari Lynx
+stella-lr            # Atari 2600
+prosystem-lr         # Atari 7800
+a5200-lr             # Atari 5200
+gearsystem-lr        # SG-1000
+bluemsx-lr           # MSX, ColecoVision
+vecx-lr              # Vectrex
+freeintv-lr          # Intellivision
+o2em-lr              # Odyssey²

@@ -1,0 +1,8 @@
+[package]
+name = "sing-init"
+version.workspace = true
+edition.workspace = true
+
+# Primeiro processo do Sing OS (PID 1): prepara o mínimo e mantém a Sing Arcade aberta.
+[dependencies]
+libc = "0.2"

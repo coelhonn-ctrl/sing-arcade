@@ -1,0 +1,8 @@
+[package]
+name = "sing-gfx"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glow = "0.16"
+ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
