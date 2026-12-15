@@ -45,7 +45,7 @@ const Z_COUNT: usize = 4;
 enum Tg { None, Page, RowPlat, RowRecent, RowPlayed, Panel, Tabs, Cat, Set, Hero, Ach }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum A { Drag, HeroDrag, Tab, Gear, HeroPlay, HeroPanel, Platform, Game, PanelGame, Play, Catalog, BackPanel, CatMode, CatGame, SetCat, SetRow, SetLeft, SetRight, Access, Pick, Rescan, DlgCancel, HeroDot, AllGo, AllLater, Trophy, AchFilter, AchLogin, Avatar, ProfPick, ProfNew, ProfGo, ProfManage, ProfRename, ProfDelete, ProfEditClose }
+enum A { Drag, HeroDrag, Tab, Gear, HeroPlay, HeroPanel, Platform, Game, PanelGame, Play, Catalog, BackPanel, CatMode, CatGame, SetCat, SetRow, SetLeft, SetRight, Access, Pick, Rescan, DlgCancel, HeroDot, AllGo, AllLater, UpdGo, Trophy, AchFilter, AchLogin, Avatar, ProfPick, ProfNew, ProfGo, ProfManage, ProfRename, ProfDelete, ProfEditClose }
 
 #[derive(Clone, Copy)]
 struct Hit { x: f32, y: f32, w: f32, h: f32, act: A, arg: usize }
@@ -113,7 +113,7 @@ pub struct Central {
     ach_banners: VecDeque<(String, String, u32, u8)>, ach_banner_t: f64, ach_from: Sc,
     // perfis
     profiles: Vec<crate::profiles::Profile>, prof: usize, pdata: PathBuf,
-    prof_sel: usize, prof_manage: bool, prof_edit: Option<usize>, prof_from: Sc, prof_btn: i32, text_for: usize, prof_start: bool, upd_runs_seen: u32, upd_forced: bool,
+    prof_sel: usize, prof_manage: bool, prof_edit: Option<usize>, prof_from: Sc, prof_btn: i32, text_for: usize, prof_start: bool, upd_runs_seen: u32, upd_forced: bool, upd_pending: bool, upd_scroll: usize,
     toast: String, toast_until: f64,
     tc: Touch, tc_target: Tg,
     hits: Vec<Hit>,
@@ -186,7 +186,7 @@ impl Central {
             dlg_all: 0, dlg_all_sel: 0, all_asked: false,
             ach_list: Vec::new(), ach_filter: 0, ach_scroll: 0.0, ach_vel: 0.0, ach_sel: 0, ach_ver_seen: 0, ach_runs_seen: 0, ach_synced: false,
             ach_queue: 0, ach_user: None, ach_banners: VecDeque::new(), ach_banner_t: 0.0, ach_from: Sc::Home,
-            profiles: profs, prof, pdata, prof_sel: prof, prof_manage: false, prof_edit: None, prof_from: Sc::Home, prof_btn: -1, text_for: 0, upd_runs_seen: 0, upd_forced: false,
+            profiles: profs, prof, pdata, prof_sel: prof, prof_manage: false, prof_edit: None, prof_from: Sc::Home, prof_btn: -1, text_for: 0, upd_runs_seen: 0, upd_forced: false, upd_pending: false, upd_scroll: 0,
             prof_start: !back_from_game && std::env::var_os("SING_TESTE_LAYOUT").is_none(),
             toast: String::new(), toast_until: 0.0,
             tc: Touch::default(), tc_target: Tg::None, hits: Vec::with_capacity(400),
@@ -1027,6 +1027,13 @@ impl Central {
         } else {
             "Sozinha, a central confere no máximo a cada 6 horas, sem atrapalhar nada."
         };
+        let auto = self.lib.data.lock().unwrap().set.auto_update;
+        self.srow(RowKind::Toggle, 54, "Atualizar sozinho", if auto { "ligado" } else { "perguntar antes" },
+            "Ligado: baixa e instala a versão nova sem perguntar. Desligado: mostra o que mudou e você escolhe se atualiza.");
+        if k == 9 {
+            let nv = st.upd_offer.lock().unwrap().as_ref().map(|o| o.ver.clone()).unwrap_or_default();
+            self.srow(RowKind::Action, 55, "Ver o que mudou e atualizar", &format!("versão {nv}"), "");
+        }
         self.srow(RowKind::Action, 51, "Procurar atualização agora", &v, ajuda);
         if k == 5 && cfg!(target_os = "android") { self.srow(RowKind::Action, 52, "Instalar atualização", "", "Abre o instalador do Android. Instala por cima: jogos, saves e capas ficam."); }
         // a chave só é necessária se o repositório voltar a ser privado
@@ -1183,6 +1190,7 @@ impl Central {
                 30 => s.autosave = !s.autosave,
                 31 => s.smooth = !s.smooth,
                 32 => s.show_fps = !s.show_fps,
+                54 => s.auto_update = !s.auto_update,
                 _ => changed = false,
             }
         }
@@ -1201,6 +1209,7 @@ impl Central {
             }
             51 => { self.upd_forced = true; self.net.update(true); self.show_toast("Procurando atualização…", 2.0); }
             52 => if let Some(f) = self.net.st.upd_file.lock().unwrap().clone() { p.install_update(&f.to_string_lossy()); },
+            55 => self.open_update_offer(),
             53 => { crate::update::apagar_chave(&self.data); self.show_toast("Chave apagada", 2.5); }
             43 => { crate::cheevos::logout(&self.pdata); self.ach_refresh(); self.show_toast("Você saiu da conta", 2.0); }
             5 => {
@@ -1296,7 +1305,55 @@ impl Central {
     }
 
     // ---------- diálogo e aviso ----------
+    fn open_update_offer(&mut self) {
+        if self.net.st.upd_offer.lock().unwrap().is_none() { return; }
+        self.dlg_all = 3; self.dlg_all_sel = 0; self.upd_scroll = 0; self.dlg_t = self.t; self.wake(0.5);
+    }
+
+    /// "Versão nova": o que mudou da instalada até ela, e a escolha.
+    fn draw_dialog_update(&mut self, g: &mut Gfx) {
+        let u = self.u;
+        let a = ease_out((self.t - self.dlg_t) / 0.25) as f32;
+        let Some(of) = self.net.st.upd_offer.lock().unwrap().clone() else { self.dlg_all = 0; return };
+        g.rect(0.0, 0.0, self.w, self.h, BG, 0.8 * a);
+        let w = (self.w - 40.0 * u).min(600.0 * u);
+        let h = (self.h - 40.0 * u).min(440.0 * u);
+        let (x, y) = ((self.w - w) / 2.0, (self.h - h) / 2.0 + (1.0 - a) * 10.0 * u);
+        let (lx, tw) = (x + 30.0 * u, w - 60.0 * u);
+        g.para(x, y, w, h, 18.0 * u, SURF, a);
+        g.para(x, y, w * 0.4, 4.0 * u, u, self.accent, a);
+        self.mono_label(g, lx, y + 32.0 * u, "ATUALIZAÇÃO", self.accent, a);
+        g.text_fit(F_BOLD, 18.0 * u, lx, y + 62.0 * u, tw, TEXT, a, &format!("Sing Arcade {} disponível", of.ver), 0.0);
+        let como = if cfg!(feature = "kms") { "baixa agora e instala na próxima vez que ligar" }
+            else if cfg!(target_os = "android") { "baixa e abre o instalador do Android" }
+            else { "baixa e troca; vale na próxima vez que a central abrir" };
+        let n = g.text_wrap(F_TEXT, 11.5 * u, lx, y + 84.0 * u, 16.0 * u, tw, SOFT, a, &format!("Você tem a {VERSION}. Atualizar {como}. Jogos, saves e capas ficam."), 2);
+        // o que mudou (rola com cima/baixo quando não cabe)
+        let (by, bh) = (y + h - 50.0 * u, 32.0 * u);
+        let (top, bottom) = (y + (100.0 + 16.0 * n.max(1) as f32) * u, by - 14.0 * u);
+        let lh = 18.0 * u;
+        let total = of.novidades.len();
+        self.upd_scroll = self.upd_scroll.min(total.saturating_sub(1));
+        let mut ly = top + 12.0 * u;
+        for (i, l) in of.novidades.iter().enumerate().skip(self.upd_scroll) {
+            if ly > bottom { g.text(F_MONO, 10.0 * u, lx, bottom + 2.0 * u, SOFT, a, &format!("↓ mais {}", total - i), 0.0); break; }
+            if l.starts_with("Versão ") {
+                if i > self.upd_scroll { ly += 6.0 * u; }
+                g.text(F_BOLD, 13.0 * u, lx, ly, self.accent, a, l, 0.0);
+                ly += lh;
+            } else {
+                let n = g.text_wrap(F_TEXT, 12.0 * u, lx + 4.0 * u, ly, lh, tw - 4.0 * u, TEXT, a, l, 3);
+                ly += lh * n.max(1) as f32;
+            }
+        }
+        if self.upd_scroll > 0 { g.text(F_MONO, 10.0 * u, x + w - 30.0 * u - 60.0 * u, top, SOFT, a, "↑ acima", 0.0); }
+        let bw = 140.0 * u;
+        self.btn_primary(g, x + w - 30.0 * u - bw, by, bw, bh, "Atualizar", self.dlg_all_sel == 0, A::UpdGo, 0, a);
+        self.btn_outline(g, x + w - 44.0 * u - 2.0 * bw, by, bw, bh, "Agora não", self.dlg_all_sel == 1, A::AllLater, 0, a);
+    }
+
     fn draw_dialog_all(&mut self, g: &mut Gfx) {
+        if self.dlg_all == 3 { self.draw_dialog_update(g); return; }
         let u = self.u;
         let a = ease_out((self.t - self.dlg_t) / 0.25) as f32;
         g.rect(0.0, 0.0, self.w, self.h, BG, 0.8 * a);
@@ -1492,6 +1549,12 @@ impl Central {
                 self.dlg_all = 2; self.dlg_all_sel = 0; self.dlg_t = self.t; self.wake(0.5);
             }
             A::AllLater => { self.dlg_all = 0; self.wake(0.3); }
+            A::UpdGo => {
+                self.dlg_all = 0;
+                self.upd_forced = true;
+                self.net.update_install();
+                self.show_toast("Baixando a atualização… (progresso em Configurações → Sobre)", 3.0);
+            }
             A::Drag | A::HeroDrag => {}
         }
     }
@@ -1499,7 +1562,13 @@ impl Central {
     fn tap(&mut self, p: &mut Plat, x: f32, y: f32) {
         let inside = |h: &Hit| x >= h.x && y >= h.y && x < h.x + h.w && y < h.y + h.h;
         if self.dlg_core || self.dlg_all > 0 {
-            if let Some(h) = self.hits.iter().rev().find(|h| matches!(h.act, A::DlgCancel | A::AllGo | A::AllLater) && inside(h)).copied() { self.do_action(p, h.act, 0); }
+            if let Some(h) = self.hits.iter().rev().find(|h| matches!(h.act, A::DlgCancel | A::AllGo | A::AllLater | A::UpdGo) && inside(h)).copied() { self.do_action(p, h.act, 0); }
+            else if self.dlg_all == 3 {
+                // toque fora dos botões: rola o que mudou (volta ao começo no fim)
+                let n = self.net.st.upd_offer.lock().unwrap().as_ref().map(|o| o.novidades.len()).unwrap_or(0);
+                self.upd_scroll = if self.upd_scroll + 4 >= n { 0 } else { self.upd_scroll + 4 };
+                self.wake(0.3);
+            }
             return;
         }
         if self.prof_edit.is_some() {
@@ -1583,9 +1652,12 @@ impl Central {
             match b {
                 Btn::Left => self.dlg_all_sel = 1,
                 Btn::Right => self.dlg_all_sel = 0,
+                Btn::Up if self.dlg_all == 3 => self.upd_scroll = self.upd_scroll.saturating_sub(1),
+                Btn::Down if self.dlg_all == 3 => self.upd_scroll += 1,
                 Btn::B => self.back(),
                 Btn::A => {
                     let act = match (self.dlg_all, self.dlg_all_sel, running) {
+                        (3, 0, _) => A::UpdGo, (3, _, _) => A::AllLater,
                         (1, 0, _) => A::AllGo, (1, _, _) => A::AllLater,
                         (_, 1, true) => A::DlgCancel, _ => A::AllLater,
                     };
@@ -1939,6 +2011,11 @@ impl Screen for Central {
                     self.all_asked = true;
                     if n == 3 { self.do_action(p, A::AllGo, 0); } else { self.dlg_all = n.clamp(1, 2) as u8; self.dlg_t = self.t; }
                 }
+                "atualizacao" => {
+                    *self.net.st.upd_offer.lock().unwrap() = Some(crate::update::Oferta::exemplo());
+                    self.open_update_offer();
+                    self.dlg_all_sel = n.saturating_sub(1).min(1);
+                }
                 "foco" => { self.pad_mode = true; self.zone = n.min(Z_COUNT - 1); }
                 _ => {}
             }
@@ -1965,7 +2042,8 @@ impl Screen for Central {
             let k = st.upd_state.load(Ordering::Acquire);
             let m = st.upd_msg.lock().unwrap().clone();
             // sozinho só fala do que importa; quando a pessoa pediu, conta tudo
-            if self.upd_forced || matches!(k, 4 | 5) { self.show_toast(&m, 5.0); }
+            if k == 9 { self.upd_pending = true; }
+            else if self.upd_forced || matches!(k, 4 | 5) { self.show_toast(&m, 5.0); }
             self.upd_forced = false;
             // Android: abre o instalador do sistema, que pede a confirmação
             if k == 5 && cfg!(target_os = "android") {
@@ -1973,6 +2051,11 @@ impl Screen for Central {
             }
         }
         if matches!(st.upd_state.load(Ordering::Acquire), 1 | 2) && self.screen == Sc::Settings { self.wake(0.5); }
+        // versão nova: pergunta assim que não houver outra janela nem a escolha de perfil na frente
+        if self.upd_pending && self.dlg_all == 0 && !self.dlg_core && self.prof_edit.is_none() && !matches!(self.screen, Sc::Access | Sc::Profiles) {
+            self.upd_pending = false;
+            self.open_update_offer();
+        }
         let ar = st.ach_runs.load(Ordering::Acquire);
         if ar != self.ach_runs_seen {
             self.ach_runs_seen = ar;

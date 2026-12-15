@@ -29,12 +29,14 @@ pub struct Settings {
     pub show_fps: bool,
     pub smooth: bool,
     pub autosave: bool,
+    /// atualização: true = baixa e instala sozinha; false = mostra o que mudou e pergunta
+    pub auto_update: bool,
     pub core_choice: Vec<(String, String)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rom_dir: String::new(), touch_opacity: 70, touch_size: 100, vibrate: true, show_fps: false, smooth: false, autosave: true, core_choice: Vec::new() }
+        Settings { rom_dir: String::new(), touch_opacity: 70, touch_size: 100, vibrate: true, show_fps: false, smooth: false, autosave: true, auto_update: false, core_choice: Vec::new() }
     }
 }
 
@@ -110,6 +112,7 @@ impl Library {
                     "show_fps" => s.show_fps = n != 0,
                     "smooth" => s.smooth = n != 0,
                     "autosave" => s.autosave = n != 0,
+                    "auto_update" => s.auto_update = n != 0,
                     _ if k.starts_with("core.") => s.core_choice.push((k[5..].to_string(), v.to_string())),
                     _ => {}
                 }
@@ -151,8 +154,8 @@ impl Library {
     pub fn save_settings(&self) {
         let d = self.data.lock().unwrap();
         let s = &d.set;
-        let mut out = format!("rom_dir={}\ntouch_opacity={}\ntouch_size={}\nvibrate={}\nshow_fps={}\nsmooth={}\nautosave={}\n",
-            s.rom_dir, s.touch_opacity, s.touch_size, s.vibrate as i32, s.show_fps as i32, s.smooth as i32, s.autosave as i32);
+        let mut out = format!("rom_dir={}\ntouch_opacity={}\ntouch_size={}\nvibrate={}\nshow_fps={}\nsmooth={}\nautosave={}\nauto_update={}\n",
+            s.rom_dir, s.touch_opacity, s.touch_size, s.vibrate as i32, s.show_fps as i32, s.smooth as i32, s.autosave as i32, s.auto_update as i32);
         for (k, v) in &s.core_choice { out += &format!("core.{k}={v}\n"); }
         let _ = std::fs::write(self.dir.join("central.cfg"), out);
     }
