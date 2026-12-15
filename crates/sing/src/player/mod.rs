@@ -96,7 +96,20 @@ pub fn parse_args(a: &[String], data: &std::path::Path) -> Args {
 }
 
 /// Estado do player que os callbacks do núcleo usam (separado do `Core` para o empréstimo funcionar).
-const AUTOSAVE_EVERY: f64 = 240.0;
+/// Salvamento automático: a cada 5 minutos de jogo (o relógio recomeça quando você salva num espaço).
+const AUTOSAVE_EVERY: f64 = 300.0;
+/// Jogos com o salvamento automático desligado no menu de pausa (um caminho de ROM por linha).
+const AUTOSAVE_OFF: &str = "salvamento-automatico-desligado.txt";
+
+fn autosave_off_list(data: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(data.join(AUTOSAVE_OFF)).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+/// "agora há pouco", "há 12 min", "há 3 h", "há 2 dias" (sem depender do fuso do aparelho).
+fn ago(path: &std::path::Path) -> String {
+    let secs = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs()).unwrap_or(0);
+    match secs { 0..=59 => "agora há pouco".into(), 60..=3599 => format!("há {} min", secs / 60), 3600..=86399 => format!("há {} h", secs / 3600), _ => format!("há {} dias", secs / 86400) }
+}
 
 struct St {
     args: Args,
@@ -117,6 +130,8 @@ struct St {
     bg_since: Option<f64>,
     /// último estado salvo automaticamente durante o jogo (celular: se o sistema fechar o app, pouco se perde)
     auto_t: f64,
+    /// salvamento automático ligado para este jogo (geral em Configurações e por jogo no menu de pausa)
+    autosave_on: bool,
     window_ok: bool,
     background: bool,
     started_video: bool,
@@ -259,7 +274,7 @@ impl Player {
             touch: TouchPad::new(&a.sys, a.touch_opacity, a.touch_size, a.vibrate, a.accent),
             menu: Menu::new(a.accent, &a.title, &a.console, ""),
             args: a, video: Video::default(), audio: None, ring: Ring::new(), gfx: None, keys: [false; 16], saves,
-            running: true, paused: false, ff: false, frames: 0, started: 0.0, paused_time: 0.0, bg_since: None, auto_t: 0.0, window_ok: false, background: false,
+            running: true, paused: false, ff: false, frames: 0, started: 0.0, paused_time: 0.0, bg_since: None, auto_t: 0.0, autosave_on: false, window_ok: false, background: false,
             started_video: false, exit_reason: "user", error: None, last_pad_t: -1.0, last_touch_t: -1.0, rumble: [[0; 2]; MAX_PADS],
             pacing_vsync: false, swap_n: 1, next: 0.0, check_start: 0.0, check_frames: 0, vsync_checked: false, sram_check_at: 0.0,
             fps_shown: 0.0, fps_frames: 0, fps_t: 0.0, last_draw: 0.0, combo_latch: false, finished: false, ach: None,
@@ -342,9 +357,14 @@ impl Player {
         self.s.audio = Some(au);
         self.s.saves.sram_load(core);
         self.s.started = p.now();
-        if self.s.args.autoload && self.s.saves.state_path(-1).is_file() {
-            let ok = self.s.saves.clone().state_load(core, &mut Fe { p, s: &mut self.s }, -1);
-            if ok { let n = p.now(); self.s.menu.toast("Continuando de onde você parou", 2.5, n); }
+        let rom_s = self.s.args.rom.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+        self.s.autosave_on = self.s.args.autosave && !autosave_off_list(&p.paths.data).contains(&rom_s);
+        // tem salvamento automático: pergunta se continua dele ou abre o jogo normalmente
+        let auto = self.s.saves.state_path(-1);
+        if self.s.autosave_on && self.s.args.autoload && auto.is_file() {
+            let n = p.now();
+            self.s.menu.show_continue(n, &ago(&auto));
+            self.s.paused = true;
         }
         if std::env::var_os("SING_SEM_CONQUISTAS").is_none() {
             let rom = self.s.args.rom.as_ref().map(|r| r.to_string_lossy().into_owned());
@@ -385,6 +405,7 @@ impl Player {
         let now = p.now();
         // o Ctx empresta self: tira o menu, monta com os dados e devolve
         let mut m = std::mem::replace(&mut self.s.menu, Menu::new(0, "", "", ""));
+        m.autosave = self.s.args.autosave.then_some(self.s.autosave_on);
         m.touch_size = (p.is_touch_device() && self.s.args.touch_opacity > 0).then_some(self.s.touch.size);
         { let ctx = self.ctx(); m.show(now, &ctx); }
         self.s.menu = m;
@@ -429,6 +450,7 @@ impl Player {
             Action::Close => self.resume(p),
             Action::Save(slot) => {
                 let ok = self.save_state(p, slot);
+                if ok { self.s.auto_t = p.now(); }
                 self.s.menu.toast(&if ok { format!("Estado salvo no espaço {}", slot + 1) } else { "Este núcleo não salva estado".into() }, 2.5, now);
                 if ok { self.s.menu.close(now); self.resume(p); }
             }
@@ -437,6 +459,23 @@ impl Player {
                 if ok { if let Some(a) = self.s.ach.as_mut() { a.reset(); } }
                 self.s.menu.toast(&if ok { format!("Estado do espaço {} carregado", slot + 1) } else { format!("Não deu para carregar o espaço {}", slot + 1) }, 2.5, now);
                 if ok { if let Some(a) = self.s.audio.as_mut() { a.clear(); } self.s.menu.close(now); self.resume(p); }
+            }
+            Action::ContinueAuto => {
+                let ok = match self.core.as_mut() { Some(c) => self.s.saves.clone().state_load(c, &mut Fe { p, s: &mut self.s }, -1), None => false };
+                if ok { if let Some(a) = self.s.ach.as_mut() { a.reset(); } if let Some(a) = self.s.audio.as_mut() { a.clear(); } }
+                self.s.menu.toast(if ok { "Continuando do salvamento automático" } else { "Não deu para abrir o salvamento automático" }, 2.5, now);
+                self.resume(p);
+            }
+            Action::AutoSave => {
+                self.s.autosave_on = !self.s.autosave_on;
+                self.s.menu.autosave = Some(self.s.autosave_on);
+                self.s.auto_t = now;
+                let rom = self.s.args.rom.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut v = autosave_off_list(&p.paths.data);
+                v.retain(|x| x != &rom);
+                if !self.s.autosave_on && !rom.is_empty() { v.push(rom); }
+                let _ = std::fs::write(p.paths.data.join(AUTOSAVE_OFF), v.iter().map(|x| format!("{x}\n")).collect::<String>());
+                self.s.menu.toast(if self.s.autosave_on { "Salvamento automático ligado neste jogo" } else { "Salvamento automático desligado neste jogo" }, 2.5, now);
             }
             Action::Reset => {
                 if let Some(c) = self.core.as_mut() { c.reset(&mut Fe { p, s: &mut self.s }); }
@@ -491,7 +530,7 @@ impl Player {
             self.s.bg_since = Some(p.now());
             if let Some(c) = self.core.as_mut() {
                 self.s.saves.sram_save(c, true);
-                if self.s.args.autosave && self.s.started_video { let _ = self.s.saves.clone().state_save(c, &mut Fe { p, s: &mut self.s }, -1); }
+                if self.s.autosave_on && self.s.started_video { let _ = self.s.saves.clone().state_save(c, &mut Fe { p, s: &mut self.s }, -1); }
             }
         } else {
             p.audio_pause(false);
@@ -566,7 +605,7 @@ impl Player {
         p.audio_pause(true);
         if let Some(c) = self.core.as_mut() {
             self.s.saves.sram_save(c, true);
-            if self.s.args.autosave && self.s.started_video && self.s.exit_reason != "test" { let _ = self.s.saves.clone().state_save(c, &mut Fe { p, s: &mut self.s }, -1); }
+            if self.s.autosave_on && self.s.started_video && self.s.exit_reason != "test" { let _ = self.s.saves.clone().state_save(c, &mut Fe { p, s: &mut self.s }, -1); }
             c.save_options();
             if self.s.video.hw_ready { c.hw_context_destroy(&mut Fe { p, s: &mut self.s }); }
         }
@@ -664,7 +703,7 @@ impl Screen for Player {
         if !self.s.paused {
             let runs = if self.s.ff { 3 } else { 1 };
             for _ in 0..runs { self.run_frame(p); }
-            if cfg!(target_os = "android") && self.s.args.autosave && self.s.started_video && !self.s.paused {
+            if self.s.autosave_on && self.s.started_video && !self.s.paused {
                 let now = p.now();
                 if self.s.auto_t == 0.0 { self.s.auto_t = now; }
                 if now - self.s.auto_t > AUTOSAVE_EVERY {

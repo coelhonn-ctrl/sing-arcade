@@ -1099,7 +1099,7 @@ impl Central {
                 }
             }
             3 => {
-                self.srow(RowKind::Toggle, 30, "Continuar de onde parou", onoff(set.autosave), "Guarda um estado ao sair e abre nele da próxima vez.");
+                self.srow(RowKind::Toggle, 30, "Salvamento automático", onoff(set.autosave), "Salva o jogo a cada 5 minutos e ao sair. Ao reabrir, pergunta se continua dele ou abre normalmente. Dá para desligar jogo por jogo no menu de pausa.");
                 self.srow(RowKind::Toggle, 31, "Imagem suave", onoff(set.smooth), "Desligado: pixels nítidos (recomendado para 2D).");
                 self.srow(RowKind::Toggle, 32, "Mostrar quadros por segundo", onoff(set.show_fps), "");
             }
