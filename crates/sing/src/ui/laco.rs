@@ -112,70 +112,36 @@ impl Central {
     }
 }
 
-impl Screen for Central {
-    fn event(&mut self, p: &mut Plat, e: &Ev) {
-        self.t = p.now();
-        match e {
-            Ev::Quit => self.running = false,
-            Ev::WindowReady => { self.init_gl(p); self.wake(1.0); }
-            Ev::Resume => { self.check_access(p); self.wake(0.5); }
-            Ev::Pause => self.lib.save(),
-            Ev::Back => { self.back(); self.wake(0.5); }
-            Ev::TouchDown { .. } | Ev::TouchMove { .. } | Ev::TouchUp { .. } => self.on_touch(p, e),
-            Ev::Scroll { dx, dy } => self.on_scroll(*dx, *dy),
-            Ev::PadDown { btn, .. } => self.pad_button(p, *btn),
-            Ev::PadAxis { pad, axis, value } => {
-                if (*axis == AX_LX || *axis == AX_LY) && *pad < MAX_PADS {
-                    let k = (*axis == AX_LY) as usize;
-                    let d = if *value < -0.6 { -1 } else if *value > 0.6 { 1 } else { 0 };
-                    if d != self.held[*pad][k] {
-                        self.held[*pad][k] = d;
-                        if d != 0 {
-                            let b = match (k, d) { (0, -1) => Btn::Left, (0, _) => Btn::Right, (_, -1) => Btn::Up, _ => Btn::Down };
-                            self.pad_button(p, b);
-                        }
-                    }
-                }
-            }
-            Ev::PadAdded { .. } => self.show_toast("Controle conectado", 2.0),
-            Ev::Key { key, down: true, .. } => {
-                let b = match key {
-                    Key::Up => Some(Btn::Up), Key::Down => Some(Btn::Down), Key::Left => Some(Btn::Left), Key::Right => Some(Btn::Right),
-                    Key::Enter | Key::Space => Some(Btn::A),
-                    Key::Escape | Key::Backspace => Some(Btn::B),
-                    Key::Tab => Some(Btn::Select),
-                    Key::Char('q') => Some(Btn::L1), Key::Char('e') => Some(Btn::R1), Key::Char('y') => Some(Btn::Y),
-                    _ => None,
-                };
-                if let Some(b) = b { self.pad_button(p, b); }
-            }
-            Ev::Hover { .. } => {}
-            _ => {}
+impl Central {
+    /// Analógico esquerdo vira direcional: só conta a passagem do limite, não cada leitura.
+    fn ao_mover_analogico(&mut self, p: &mut Plat, pad: usize, axis: usize, value: f32) {
+        if !((axis == AX_LX || axis == AX_LY) && pad < MAX_PADS) { return; }
+        let k = (axis == AX_LY) as usize;
+        let d = if value < -0.6 { -1 } else if value > 0.6 { 1 } else { 0 };
+        if d == self.held[pad][k] { return; }
+        self.held[pad][k] = d;
+        if d != 0 {
+            let b = match (k, d) { (0, -1) => Btn::Left, (0, _) => Btn::Right, (_, -1) => Btn::Up, _ => Btn::Down };
+            self.pad_button(p, b);
         }
     }
 
-    fn frame(&mut self, p: &mut Plat) -> Flow {
-        if !self.running { self.lib.save(); return Flow::Exit; }
-        self.t = p.now();
-        self.dt = (self.t - self.last).min(0.1);
-        self.last = self.t;
-        if p.take_redraw() { self.wake(0.2); }
-        self.check_picked(p);
-        if self.sync.is_some() { self.sync_tick(p); }
-        // Android: a rede só deixa passar anúncios de outros aparelhos com a trava pedida
-        if self.sync.is_some() != self.lan_on { self.lan_on = self.sync.is_some(); p.rede_local(self.lan_on); }
-        if self.lib.version() != self.lib_seen {
-            self.lib_seen = self.lib.version();
-            self.rebuild_lists();
-            self.wake(0.6);
-            if !self.scanning && !self.order_all.is_empty() && !self.net.st.busy.load(Ordering::Acquire) { self.net.covers(None); }
-            // conquistas: confere as da Sing e sincroniza com o site uma vez por abertura
-            if !self.scanning && !self.ach_synced && !matches!(self.screen, Sc::Access | Sc::Profiles) && !self.prof_start {
-                self.ach_synced = true;
-                self.check_sing();
-                if std::env::var_os("SING_TESTE_LAYOUT").is_none() { self.net.cheevos(&self.pdata); }
-            }
+    /// A biblioteca mudou (procura terminou, jogo novo): refaz as listas e dispara capas e conquistas.
+    fn ao_mudar_biblioteca(&mut self) {
+        self.lib_seen = self.lib.version();
+        self.rebuild_lists();
+        self.wake(0.6);
+        if !self.scanning && !self.order_all.is_empty() && !self.net.st.busy.load(Ordering::Acquire) { self.net.covers(None); }
+        // conquistas: confere as da Sing e sincroniza com o site uma vez por abertura
+        if !self.scanning && !self.ach_synced && !matches!(self.screen, Sc::Access | Sc::Profiles) && !self.prof_start {
+            self.ach_synced = true;
+            self.check_sing();
+            if std::env::var_os("SING_TESTE_LAYOUT").is_none() { self.net.cheevos(&self.pdata); }
         }
+    }
+
+    /// Testes automáticos: abre a tela pedida em SING_TESTE_TELA assim que a biblioteca estiver pronta.
+    fn abrir_tela_de_teste(&mut self, p: &mut Plat) {
         // a sincronização também se testa com a biblioteca vazia (aparelho que vai receber)
         if self.teste_tela.as_deref() == Some("sincronia") && !self.lib.scanning.load(Ordering::Acquire) && self.gfx.is_some() {
             self.teste_tela = None;
@@ -184,30 +150,33 @@ impl Screen for Central {
             self.set_cat = 5;
             self.open_sync();
         }
-        if self.teste_tela.is_some() && !self.lib.scanning.load(Ordering::Acquire) && !self.tabs_sys.is_empty() {
-            let t = self.teste_tela.take().unwrap_or_default();
-            let (what, arg) = t.split_once(':').unwrap_or((t.as_str(), "1"));
-            let n: usize = arg.parse().unwrap_or(1);
-            match what {
-                "painel" => self.select_tab(n as i32),
-                "catalogo" => { self.select_tab(n as i32); self.go(Sc::Catalog); }
-                "config" => { self.go(Sc::Settings); self.set_cat = n.min(SET_CATS.len() - 1); }
-                "perfis" => { self.open_profiles(); if n >= 2 { self.prof_manage = true; } if n >= 3 { self.prof_edit = Some(self.profiles.len().saturating_sub(1)); self.dlg_t = self.t; } }
-                "conquistas" => { self.ach_filter = n.min(conquistas::ACH_FILTERS.len() - 1); self.ach_banners.clear(); self.open_achievements(); }
-                "dialogo" => { self.dlg_core = true; self.dlg_t = self.t; self.dlg_msg = "ppsspp".into(); }
-                "todos" => {
-                    self.all_asked = true;
-                    if n == 3 { self.do_action(p, A::AllGo, 0); } else { self.dlg_all = n.clamp(1, 2) as u8; self.dlg_t = self.t; }
-                }
-                "atualizacao" => {
-                    *self.net.st.upd_offer.lock().unwrap() = Some(crate::update::Oferta::exemplo());
-                    self.open_update_offer();
-                    self.dlg_all_sel = n.saturating_sub(1).min(1);
-                }
-                "foco" => { self.pad_mode = true; self.zone = n.min(Z_COUNT - 1); }
-                _ => {}
+        if self.teste_tela.is_none() || self.lib.scanning.load(Ordering::Acquire) || self.tabs_sys.is_empty() { return; }
+        let t = self.teste_tela.take().unwrap_or_default();
+        let (what, arg) = t.split_once(':').unwrap_or((t.as_str(), "1"));
+        let n: usize = arg.parse().unwrap_or(1);
+        match what {
+            "painel" => self.select_tab(n as i32),
+            "catalogo" => { self.select_tab(n as i32); self.go(Sc::Catalog); }
+            "config" => { self.go(Sc::Settings); self.set_cat = n.min(SET_CATS.len() - 1); }
+            "perfis" => { self.open_profiles(); if n >= 2 { self.prof_manage = true; } if n >= 3 { self.prof_edit = Some(self.profiles.len().saturating_sub(1)); self.dlg_t = self.t; } }
+            "conquistas" => { self.ach_filter = n.min(conquistas::ACH_FILTERS.len() - 1); self.ach_banners.clear(); self.open_achievements(); }
+            "dialogo" => { self.dlg_core = true; self.dlg_t = self.t; self.dlg_msg = "ppsspp".into(); }
+            "todos" => {
+                self.all_asked = true;
+                if n == 3 { self.do_action(p, A::AllGo, 0); } else { self.dlg_all = n.clamp(1, 2) as u8; self.dlg_t = self.t; }
             }
+            "atualizacao" => {
+                *self.net.st.upd_offer.lock().unwrap() = Some(crate::update::Oferta::exemplo());
+                self.open_update_offer();
+                self.dlg_all_sel = n.saturating_sub(1).min(1);
+            }
+            "foco" => { self.pad_mode = true; self.zone = n.min(Z_COUNT - 1); }
+            _ => {}
         }
+    }
+
+    /// O que a central pergunta uma vez ao abrir: quem vai jogar e se baixa os emuladores que faltam.
+    fn perguntas_de_abertura(&mut self) {
         // abertura: "quem vai jogar?" (não aparece ao voltar de um jogo)
         if self.prof_start && self.screen != Sc::Access && self.teste_tela.is_none() {
             self.prof_start = false;
@@ -223,6 +192,10 @@ impl Screen for Central {
                 if !self.missing_cores().is_empty() { self.dlg_all = 1; self.dlg_all_sel = 0; self.dlg_t = self.t; self.wake(0.5); }
             }
         }
+    }
+
+    /// Resultado da procura de atualização: avisa, guarda a oferta para perguntar ou abre o instalador.
+    fn acompanhar_atualizacao(&mut self, p: &mut Plat) {
         let st = self.net.st.clone();
         let ur = st.upd_runs.load(Ordering::Acquire);
         if ur != self.upd_runs_seen {
@@ -244,6 +217,11 @@ impl Screen for Central {
             self.upd_pending = false;
             self.open_update_offer();
         }
+    }
+
+    /// Avisos das tarefas de rede (conquistas, capas, núcleo baixado) que chegaram desde o último quadro.
+    fn acompanhar_rede(&mut self, p: &mut Plat) {
+        let st = self.net.st.clone();
         let ar = st.ach_runs.load(Ordering::Acquire);
         if ar != self.ach_runs_seen {
             self.ach_runs_seen = ar;
@@ -256,11 +234,62 @@ impl Screen for Central {
         if runs != self.runs_seen { self.runs_seen = runs; let m = st.status.lock().unwrap().clone(); self.show_toast(&m, 4.0); }
         let cv = st.covers_version.load(Ordering::Acquire);
         if cv != self.covers_seen { self.covers_seen = cv; self.covers.forget_missing(); self.wake(0.3); }
+        // o núcleo que faltava chegou: abre o jogo que estava esperando por ele
         if self.dlg_core && st.core_state.load(Ordering::Acquire) == 2 && *st.core_id.lock().unwrap() == self.dlg_msg {
             self.dlg_core = false;
             let gi = self.dlg_game;
             self.launch(p, gi);
         }
+    }
+}
+
+/// Teclado na central: setas navegam, Enter/Espaço confirmam, Esc/Backspace voltam.
+fn botao_da_tecla(key: &Key) -> Option<Btn> {
+    match key {
+        Key::Up => Some(Btn::Up), Key::Down => Some(Btn::Down), Key::Left => Some(Btn::Left), Key::Right => Some(Btn::Right),
+        Key::Enter | Key::Space => Some(Btn::A),
+        Key::Escape | Key::Backspace => Some(Btn::B),
+        Key::Tab => Some(Btn::Select),
+        Key::Char('q') => Some(Btn::L1), Key::Char('e') => Some(Btn::R1), Key::Char('y') => Some(Btn::Y),
+        _ => None,
+    }
+}
+
+impl Screen for Central {
+    fn event(&mut self, p: &mut Plat, e: &Ev) {
+        self.t = p.now();
+        match e {
+            Ev::Quit => self.running = false,
+            Ev::WindowReady => { self.init_gl(p); self.wake(1.0); }
+            Ev::Resume => { self.check_access(p); self.wake(0.5); }
+            Ev::Pause => self.lib.save(),
+            Ev::Back => { self.back(); self.wake(0.5); }
+            Ev::TouchDown { .. } | Ev::TouchMove { .. } | Ev::TouchUp { .. } => self.on_touch(p, e),
+            Ev::Scroll { dx, dy } => self.on_scroll(*dx, *dy),
+            Ev::PadDown { btn, .. } => self.pad_button(p, *btn),
+            Ev::PadAxis { pad, axis, value } => self.ao_mover_analogico(p, *pad, *axis, *value),
+            Ev::PadAdded { .. } => self.show_toast("Controle conectado", 2.0),
+            Ev::Key { key, down: true, .. } => { if let Some(b) = botao_da_tecla(key) { self.pad_button(p, b); } }
+            Ev::Hover { .. } => {}
+            _ => {}
+        }
+    }
+
+    fn frame(&mut self, p: &mut Plat) -> Flow {
+        if !self.running { self.lib.save(); return Flow::Exit; }
+        self.t = p.now();
+        self.dt = (self.t - self.last).min(0.1);
+        self.last = self.t;
+        if p.take_redraw() { self.wake(0.2); }
+        self.check_picked(p);
+        if self.sync.is_some() { self.sync_tick(p); }
+        // Android: a rede só deixa passar anúncios de outros aparelhos com a trava pedida
+        if self.sync.is_some() != self.lan_on { self.lan_on = self.sync.is_some(); p.rede_local(self.lan_on); }
+        if self.lib.version() != self.lib_seen { self.ao_mudar_biblioteca(); }
+        self.abrir_tela_de_teste(p);
+        self.perguntas_de_abertura();
+        self.acompanhar_atualizacao(p);
+        self.acompanhar_rede(p);
         if self.screen == Sc::Home && self.recs.len() > 1 && self.t >= self.hero_switch_at && !self.tc.down { self.hero_go(self.hero_i as i32 + 1); }
         let Some(mut g) = self.gfx.take() else { return Flow::Wait(Some(0.3)) };
         if self.covers.pump(&mut g, self.t) { self.wake(0.1); }
