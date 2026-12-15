@@ -274,7 +274,7 @@ impl Player {
         let a = parse_args(args, &p.paths.data);
         let saves = Saves::new(&a.saves, &a.states, a.rom.as_deref());
         let mut s = St {
-            touch: TouchPad::new(&a.sys, a.touch_opacity, a.touch_size, a.vibrate, a.accent),
+            touch: TouchPad::new(&a.sys, a.touch_opacity, a.touch_size, a.accent),
             menu: Menu::new(a.accent, &a.title, &a.console, ""),
             args: a, video: Video::default(), audio: None, ring: Ring::new(), gfx: None, keys: [false; 16], saves,
             running: true, paused: false, ff: false, frames: 0, started: 0.0, paused_time: 0.0, bg_since: None, auto_t: 0.0, autosave_on: false, auto_protegido: false, window_ok: false, background: false,

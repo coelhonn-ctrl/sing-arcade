@@ -76,7 +76,6 @@ pub struct TouchPad {
     pub sys: String,
     pub opacity: i32,
     pub size: i32,
-    pub vibrate: bool,
     pub accent: u32,
     pub insets: [f32; 4],
     vis: f32,
@@ -95,9 +94,9 @@ fn hit(c: &Ctl, x: f32, y: f32, slack: f32) -> bool {
 pub enum TouchResult { None, OpenMenu }
 
 impl TouchPad {
-    pub fn new(sys: &str, opacity: i32, size: i32, vibrate: bool, accent: u32) -> TouchPad {
+    pub fn new(sys: &str, opacity: i32, size: i32, accent: u32) -> TouchPad {
         TouchPad { ctl: Vec::new(), lay: (0, 0, 0), u: 1.0, touch: [Touch::default(); 10], btn: [false; 16], latch: [0; 16], axis: [0.0; 4], stick_ctl: -1,
-            stick_d: (0.0, 0.0), sys: sys.into(), opacity, size, vibrate, accent, insets: [0.0; 4], vis: 1.0, pointer: (0, 0, false), buzz: false }
+            stick_d: (0.0, 0.0), sys: sys.into(), opacity, size, accent, insets: [0.0; 4], vis: 1.0, pointer: (0, 0, false), buzz: false }
     }
 
     fn layout(&self) -> &'static Layout { LAYOUTS.iter().find(|l| l.sys == self.sys).unwrap_or(&LAYOUTS[1]) }
@@ -376,7 +375,7 @@ mod tests {
     use super::*;
     #[test]
     fn toque_rapido_chega_ao_nucleo() {
-        let mut t = TouchPad::new("n64", 70, 100, false, 0);
+        let mut t = TouchPad::new("n64", 70, 100, 0);
         t.build(2756, 1268);
         let st = t.ctl.iter().find(|c| c.id == joy::START as i32).map(|c| (c.x + c.w / 2.0, c.y + c.h / 2.0)).unwrap();
         let out = (0, 0, 2756, 1268);
@@ -389,7 +388,7 @@ mod tests {
     #[test]
     fn tamanho_maximo_nao_cruza() {
         for (w, h, sys) in LAYOUTS.iter().flat_map(|l| [(2756, 1268, l.sys), (1280, 720, l.sys), (800, 480, l.sys)]) {
-            let mut t = TouchPad::new(sys, 70, 160, false, 0);
+            let mut t = TouchPad::new(sys, 70, 160, 0);
             t.build(w, h);
             let left = t.ctl.iter().filter(|c| matches!(c.kind, Kind::Stick | Kind::Dpad)).map(|c| c.x + c.w).fold(0.0, f32::max);
             let right = t.ctl.iter().filter(|c| c.kind == Kind::Btn).map(|c| c.x - c.w).fold(f32::MAX, f32::min);

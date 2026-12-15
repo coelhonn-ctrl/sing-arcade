@@ -86,7 +86,6 @@ impl Menu {
             back_box: (0.0, 0.0, 0.0, 0.0), drag: None, s: 1.0, insets: [0.0; 4], touch_size: None, autosave: None, auto_when: String::new(), trocar: None }
     }
 
-    pub fn is_active(&self, now: f64) -> bool { self.open || (now < self.toast_until && !self.toast.is_empty()) }
     pub fn is_open_for_input(&self) -> bool { self.open && !self.closing }
 
     pub fn show(&mut self, now: f64, ctx: &Ctx) {

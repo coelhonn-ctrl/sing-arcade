@@ -99,8 +99,6 @@ impl Conquistas {
     /// Depois de reiniciar ou carregar estado.
     pub fn reset(&mut self) { if let Some(rt) = self.rt.as_mut() { rt.reset(); } }
 
-    pub fn showing(&self) -> bool { !self.banners.is_empty() }
-
     /// Aviso de desbloqueio no topo da tela.
     pub fn draw(&mut self, g: &mut Gfx, cw: f32, ch: f32, top: f32, now: f64) {
         let Some(a) = self.banners.front().cloned() else { return };
