@@ -1016,21 +1016,23 @@ impl Central {
     fn update_rows(&mut self) {
         let st = self.net.st.clone();
         let tem = crate::update::chave(&self.data, &self.user).is_some();
-        let ajuda = if cfg!(feature = "kms") {
-            "Chave só leitura do GitHub no arquivo github.txt do cartão. Com Wi-Fi, o Sing OS baixa a versão nova e instala quando ligar de novo."
-        } else {
-            "Chave só leitura do GitHub (token fine-grained, só o repositório sing-arcade, Contents: read). Fica só neste aparelho."
-        };
-        self.srow(RowKind::Action, 50, "Atualizações automáticas", if tem { "ligadas" } else if cfg!(feature = "kms") { "sem chave" } else { "pôr a chave" }, ajuda);
         let k = st.upd_state.load(Ordering::Acquire);
         let v = match k {
             1 | 2 => match st.upd_progress.load(Ordering::Relaxed) { 0 => "conferindo…".to_string(), n => format!("baixando {}%", n / 100) },
             0 => String::new(),
             _ => st.upd_msg.lock().unwrap().clone(),
         };
-        if tem { self.srow(RowKind::Action, 51, "Procurar atualização agora", &v, "Sozinha, a central confere no máximo a cada 6 horas, sem atrapalhar nada."); }
+        let ajuda = if cfg!(feature = "kms") {
+            "Com Wi-Fi, o Sing OS confere no máximo a cada 6 horas, baixa a versão nova e instala quando ligar de novo."
+        } else {
+            "Sozinha, a central confere no máximo a cada 6 horas, sem atrapalhar nada."
+        };
+        self.srow(RowKind::Action, 51, "Procurar atualização agora", &v, ajuda);
         if k == 5 && cfg!(target_os = "android") { self.srow(RowKind::Action, 52, "Instalar atualização", "", "Abre o instalador do Android. Instala por cima: jogos, saves e capas ficam."); }
-        if tem && !cfg!(feature = "kms") { self.srow(RowKind::Action, 53, "Apagar a chave", "", "Desliga as atualizações neste aparelho."); }
+        // a chave só é necessária se o repositório voltar a ser privado
+        let ajuda_chave = if cfg!(feature = "kms") { "Só se o repositório for privado: arquivo github.txt no cartão." } else { "Só se o repositório for privado: token só leitura do GitHub. Fica só neste aparelho." };
+        self.srow(RowKind::Action, 50, "Chave do GitHub", if tem { "guardada" } else { "não precisa" }, ajuda_chave);
+        if tem && !cfg!(feature = "kms") { self.srow(RowKind::Action, 53, "Apagar a chave", "", "As atualizações continuam, sem chave."); }
     }
 
     fn srow(&mut self, kind: RowKind, id: usize, label: &str, value: &str, help: &str) {
@@ -1199,7 +1201,7 @@ impl Central {
             }
             51 => { self.upd_forced = true; self.net.update(true); self.show_toast("Procurando atualização…", 2.0); }
             52 => if let Some(f) = self.net.st.upd_file.lock().unwrap().clone() { p.install_update(&f.to_string_lossy()); },
-            53 => { crate::update::apagar_chave(&self.data); self.show_toast("Chave apagada: atualizações desligadas", 2.5); }
+            53 => { crate::update::apagar_chave(&self.data); self.show_toast("Chave apagada", 2.5); }
             43 => { crate::cheevos::logout(&self.pdata); self.ach_refresh(); self.show_toast("Você saiu da conta", 2.0); }
             5 => {
                 let m = self.missing_cores();

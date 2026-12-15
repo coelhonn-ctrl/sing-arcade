@@ -44,7 +44,7 @@ pub struct NetState {
     pub ach_msg: Mutex<String>,
     pub ach_busy: AtomicBool,
     /// atualização do app: 0 nada, 1 conferindo, 2 baixando, 3 em dia, 4 instalada (Windows),
-    /// 5 pronta para instalar (Android/Sing OS), 6 erro, 7 sem chave, 8 Release sem arquivo daqui
+    /// 5 pronta para instalar (Android/Sing OS), 6 erro, 8 Release sem arquivo daqui
     pub upd_state: AtomicU32,
     pub upd_progress: AtomicU32,
     /// muda a cada conferência que terminou (a central mostra o aviso uma vez)
@@ -390,7 +390,6 @@ impl Net {
                         let fim = crate::update::conferir(&a, &ctx.data, &ctx.user, &ctx.bundled, force, &st2.upd_progress, &st2.cancel);
                         let (k, m) = match fim {
                             Fim::Cedo => (0, String::new()),
-                            Fim::SemChave => (7, "Sem chave do GitHub: as atualizações estão desligadas".into()),
                             Fim::EmDia => (3, format!("Sing Arcade {} é a mais nova", crate::update::VERSAO)),
                             Fim::SemArquivo(v) => (8, format!("A versão {v} saiu, mas ainda sem pacote para este aparelho")),
                             Fim::Instalada(v) => (4, format!("Sing Arcade {v} instalada. Vale na próxima vez que a central abrir")),
