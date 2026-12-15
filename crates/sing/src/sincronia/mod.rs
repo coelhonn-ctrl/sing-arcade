@@ -449,8 +449,8 @@ impl Sessao {
                     let mut e = self.e(); e.plano = None; e.fase = Fase::Pronto;
                 } else {
                     self.mandar(b'A', b"")?;
-                    let p = self.plano.clone().unwrap();
-                    self.comecar(!p.enviar)?;
+                    let enviar = self.plano.as_ref().is_some_and(|p| p.enviar);
+                    self.comecar(!enviar)?;
                 }
             }
             Cmd::PedirAtualizar => self.mandar(b'U', b"")?,
@@ -615,7 +615,7 @@ impl Sessao {
             self.e().atual = c.rel.clone();
             self.cur = Some((idx, r));
         }
-        let (_, r) = self.cur.as_mut().unwrap();
+        let Some((_, r)) = self.cur.as_mut() else { return Err("pedaço de arquivo que não foi pedido".into()) };
         r.escrever(&corpo[4..]).map_err(|e| format!("Não deu para gravar {}: {e}", r.c.rel))?;
         self.e().feito += (corpo.len() - 4) as u64;
         Ok(())
@@ -629,7 +629,7 @@ impl Sessao {
         h.copy_from_slice(&corpo[4..]);
         // arquivo vazio não manda pedaço nenhum
         if self.cur.as_ref().map(|c| c.0) != Some(idx) { self.dado(&corpo[..4])?; }
-        let (_, r) = self.cur.take().unwrap();
+        let Some((_, r)) = self.cur.take() else { return Err("fim de arquivo que não foi pedido".into()) };
         let (tipo, rel) = (r.c.tipo, r.c.rel.clone());
         match r.fechar(h, &self.antes) {
             Ok(Some(mem)) => { self.especiais.push((tipo, rel, mem)); self.falhou.remove(&idx); self.e().arqs_feitos += 1; }
