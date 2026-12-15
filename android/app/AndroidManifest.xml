@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.singarcade.app"
-    android:versionCode="7"
-    android:versionName="0.4.2">
+    android:versionCode="8"
+    android:versionName="0.5.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -12,6 +12,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- atualização pelo GitHub: abre o instalador do sistema, que pede a confirmação -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
@@ -54,5 +56,12 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale">
             <meta-data android:name="android.app.lib_name" android:value="sing" />
         </activity>
+
+        <!-- Entrega o APK da atualização ao instalador do Android (só leitura, só files/atualizacao) -->
+        <provider
+            android:name=".Arquivos"
+            android:authorities="com.singarcade.app.arquivos"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

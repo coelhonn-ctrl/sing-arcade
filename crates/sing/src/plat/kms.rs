@@ -571,6 +571,8 @@ impl Plat {
         let _ = std::fs::remove_file(p);
         r
     }
+    /// No Sing OS quem instala é o initramfs, ao ligar.
+    pub fn install_update(&mut self, _path: &str) {}
     pub fn open_url(&self, _url: &str) {}
     pub fn toggle_fullscreen(&mut self) {}
     pub fn user_dir(&self) -> PathBuf { self.paths.user.clone() }

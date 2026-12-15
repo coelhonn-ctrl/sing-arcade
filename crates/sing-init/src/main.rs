@@ -380,6 +380,10 @@ fn main() {
     if !storage.join("wifi.txt").exists() {
         let _ = fs::write(storage.join("wifi.txt"), "# Wi-Fi do Sing OS (precisa de um adaptador Wi-Fi USB no R36S)\n# Escreva o nome da rede e a senha depois do sinal de igual e salve.\nrede=\nsenha=\n");
     }
+    // modelo do arquivo da chave do GitHub (atualização do Sing OS pelo Wi-Fi)
+    if !storage.join("github.txt").exists() {
+        let _ = fs::write(storage.join("github.txt"), "# Atualização do Sing OS pelo GitHub (precisa de Wi-Fi)\n# Cole depois do sinal de igual a chave só leitura do GitHub (começa com github_pat_) e salve.\n# Com a chave, o Sing OS baixa a versão nova sozinho e instala na próxima vez que ligar.\nchave=\n");
+    }
     let _ = fs::create_dir_all(storage.join("roms/ports"));
     let logp = data.join("sing-init.log");
     if fs::metadata(&logp).map(|m| m.len() > LOG_MAX).unwrap_or(false) { let _ = fs::rename(&logp, data.join("sing-init.log.1")); }

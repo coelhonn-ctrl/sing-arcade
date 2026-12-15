@@ -11,6 +11,7 @@ pub mod medal;
 pub mod net;
 pub mod plat;
 pub mod profiles;
+pub mod update;
 pub mod player;
 pub mod shot;
 pub mod systems;

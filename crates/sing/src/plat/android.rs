@@ -281,6 +281,13 @@ impl Plat {
         self.leaving = true;
     }
     pub fn launch_result(&mut self) -> Option<String> { self.call_string("resultado", "(Landroid/app/Activity;)Ljava/lang/String;", &[self.act()]).filter(|s| !s.is_empty()) }
+    /// Abre o instalador do Android com o APK baixado (o sistema pede a confirmação).
+    pub fn install_update(&mut self, path: &str) {
+        let mut env = self.env();
+        let Ok(s) = env.new_string(path) else { return };
+        drop(env);
+        self.call("instalarApk", "(Landroid/app/Activity;Ljava/lang/String;)V", &[self.act(), JValue::Object(&s)]);
+    }
     pub fn open_url(&self, url: &str) {
         let mut env = self.env();
         let Ok(s) = env.new_string(url) else { return };

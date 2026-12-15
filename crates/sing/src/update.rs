@@ -1,0 +1,318 @@
+//! Atualização pelo GitHub Releases.
+//!
+//! O repositório é privado: cada aparelho guarda uma chave só de leitura (token fine-grained do
+//! GitHub, só este repositório, "Contents: read") que o dono digita em Configurações → Sobre
+//! (no Sing OS: arquivo `github.txt` no cartão). A chave nunca vai no código.
+//!
+//! Custo mínimo: a central confere no máximo a cada [`INTERVALO_H`] horas (um `stat` num arquivo
+//! de marca quando ainda não deu a hora), na thread de rede que já existe, com uma única chamada
+//! pequena à API. Só baixa quando o Release mais novo tem versão maior que a do app.
+//!
+//! Como cada plataforma aplica:
+//! - Windows: baixa `*-windows-atualizacao.zip` e troca os arquivos na hora (o .exe em uso é
+//!   renomeado para `.old`, o Windows permite). Vale na próxima abertura da central, que acontece
+//!   sozinha ao voltar de qualquer jogo.
+//! - Android: baixa o APK (leve ou completo, o mesmo tipo que está instalado) e abre o instalador
+//!   do sistema, que pede a confirmação.
+//! - Sing OS (R36S): baixa `*-singos-atualizacao.tar` para `.update/` no cartão; o initramfs do
+//!   Arch R aplica KERNEL e SYSTEM (com conferência de md5) na próxima vez que o aparelho ligar.
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+pub const REPO: &str = "coelhonn-ctrl/sing-arcade";
+pub const VERSAO: &str = env!("CARGO_PKG_VERSION");
+/// Intervalo mínimo entre conferências automáticas.
+pub const INTERVALO_H: u64 = 6;
+
+/// Resultado de uma conferência.
+pub enum Fim {
+    /// Ainda não deu a hora de conferir de novo (nada foi feito).
+    Cedo,
+    SemChave,
+    EmDia,
+    /// Release novo sem arquivo para esta plataforma.
+    SemArquivo(String),
+    /// Windows: arquivos trocados; vale na próxima abertura.
+    Instalada(String),
+    /// Android/Sing OS: arquivo baixado e pronto (`caminho`).
+    Pronta(String, PathBuf),
+    Erro(String),
+}
+
+// ---------------------------------------------------------------- chave
+
+fn chave_arquivo(data: &Path) -> PathBuf { data.join("github-chave.txt") }
+
+/// Tira a chave de um texto: aceita a chave pura ou linhas `chave=...`; ignora comentários.
+fn achar_chave(txt: &str) -> Option<String> {
+    for l in txt.lines() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') { continue; }
+        let v = l.split_once('=').map(|(_, v)| v.trim()).unwrap_or(l);
+        if v.len() >= 20 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return Some(v.to_string()); }
+    }
+    None
+}
+
+/// Chave guardada no aparelho (ou, no Sing OS, a do arquivo `github.txt` do cartão).
+pub fn chave(data: &Path, user: &Path) -> Option<String> {
+    if let Some(c) = std::fs::read_to_string(chave_arquivo(data)).ok().and_then(|t| achar_chave(&t)) { return Some(c); }
+    if cfg!(feature = "kms") { return std::fs::read_to_string(user.join("github.txt")).ok().and_then(|t| achar_chave(&t)); }
+    None
+}
+
+/// Guarda a chave digitada. Devolve falso se o texto não parece uma chave do GitHub.
+pub fn guardar_chave(data: &Path, txt: &str) -> bool {
+    let Some(c) = achar_chave(txt) else { return false };
+    let f = chave_arquivo(data);
+    let ok = std::fs::write(&f, format!("{c}\n")).is_ok();
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)); }
+    // chave nova: confere na próxima vez sem esperar o intervalo
+    let _ = std::fs::remove_file(data.join("atualizacao-marca"));
+    ok
+}
+
+pub fn apagar_chave(data: &Path) { let _ = std::fs::remove_file(chave_arquivo(data)); }
+
+// ---------------------------------------------------------------- versões
+
+fn partes(v: &str) -> [u32; 3] {
+    let mut r = [0; 3];
+    for (i, p) in v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).take(3).enumerate() {
+        r[i] = p.parse().unwrap_or(0);
+    }
+    r
+}
+
+/// `nova` é mais nova que `atual`?
+pub fn mais_nova(nova: &str, atual: &str) -> bool { partes(nova) > partes(atual) }
+
+/// Fim do nome do arquivo do Release que serve a esta plataforma.
+fn sufixo(bundled: &Path) -> Option<&'static str> {
+    if cfg!(feature = "kms") { return Some("-singos-atualizacao.tar"); }
+    if cfg!(windows) { return Some("-windows-atualizacao.zip"); }
+    if cfg!(target_os = "android") {
+        // mesmo tipo do instalado: o completo traz todos os núcleos dentro do APK
+        let n = std::fs::read_dir(bundled).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with("_libretro_android.so")).count()).unwrap_or(0);
+        return Some(if n >= 55 { "-android-completo.apk" } else { "-android-leve.apk" });
+    }
+    None // Linux de mesa: roda do código, sem pacote
+}
+
+/// Pasta onde o arquivo baixado fica até ser aplicado.
+fn destino(data: &Path, user: &Path) -> PathBuf {
+    if cfg!(feature = "kms") {
+        // o initramfs procura em /storage/.update (o cartão)
+        std::env::var_os("SING_ATUALIZAR_EM").map(PathBuf::from).unwrap_or_else(|| user.join(".update"))
+    } else {
+        data.join("atualizacao")
+    }
+}
+
+// ---------------------------------------------------------------- conferir e baixar
+
+fn api(a: &ureq::Agent, url: &str, chave: &str) -> Result<ureq::http::Response<ureq::Body>, (u16, String)> {
+    a.get(url)
+        .header("Authorization", &format!("Bearer {chave}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::StatusCode(401) => (401, "a chave do GitHub foi recusada (vencida ou apagada?)".into()),
+            ureq::Error::StatusCode(c @ (403 | 404)) => (c, "a chave não dá acesso ao repositório da Sing Arcade".into()),
+            ureq::Error::StatusCode(c) => (c, format!("o GitHub respondeu {c}")),
+            _ => (0, "sem internet".into()),
+        })
+}
+
+/// Confere o Release mais novo e, se for o caso, baixa e aplica.
+/// `forcar` ignora o intervalo. `progresso` vai de 0 a 10000 durante o download.
+pub fn conferir(a: &ureq::Agent, data: &Path, user: &Path, bundled: &Path, forcar: bool, progresso: &AtomicU32, cancelar: &AtomicBool) -> Fim {
+    let marca = data.join("atualizacao-marca");
+    if !forcar {
+        let recente = std::fs::metadata(&marca).and_then(|m| m.modified()).ok()
+            .and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() < INTERVALO_H * 3600);
+        if recente { return Fim::Cedo; }
+    }
+    let Some(chave) = chave(data, user) else { return Fim::SemChave };
+    let Some(suf) = sufixo(bundled) else { return Fim::EmDia };
+
+    let mut r = match api(a, &format!("https://api.github.com/repos/{REPO}/releases/latest"), &chave) {
+        Ok(r) => r,
+        // 404 serve para "sem acesso" e para "ainda não há Release": o repositório responde?
+        Err((404, e)) => return if api(a, &format!("https://api.github.com/repos/{REPO}"), &chave).is_ok() { Fim::EmDia } else { Fim::Erro(e) },
+        Err((_, e)) => return Fim::Erro(e),
+    };
+    let Ok(txt) = r.body_mut().with_config().limit(1 << 20).read_to_string() else { return Fim::Erro("resposta do GitHub cortada".into()) };
+    let _ = std::fs::write(&marca, b"");
+    let Ok(j) = serde_json::from_str::<serde_json::Value>(&txt) else { return Fim::Erro("resposta do GitHub estranha".into()) };
+    let tag = j["tag_name"].as_str().unwrap_or_default().to_string();
+    let ver = tag.trim_start_matches(['v', 'V']).to_string();
+    if !mais_nova(&ver, VERSAO) { return Fim::EmDia; }
+    let Some(asset) = j["assets"].as_array().and_then(|v| v.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(suf)))) else {
+        return Fim::SemArquivo(ver);
+    };
+    let nome = asset["name"].as_str().unwrap_or("atualizacao").to_string();
+    let url = asset["url"].as_str().unwrap_or_default().to_string();
+    let tam = asset["size"].as_u64().unwrap_or(0);
+    let digest = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase);
+
+    let dir = destino(data, user);
+    let _ = std::fs::create_dir_all(&dir);
+    // Sing OS: o initramfs aplica qualquer .tar da pasta; o nome final só aparece completo e conferido
+    let final_ = if cfg!(feature = "kms") { dir.join(format!("SingOS-{ver}.tar")) } else { dir.join(&nome) };
+    if !(final_.is_file() && std::fs::metadata(&final_).map(|m| m.len()).unwrap_or(0) == tam) {
+        if let Err(e) = baixar(a, &url, &chave, &dir.join("baixando.part"), &final_, tam, digest.as_deref(), progresso, cancelar) { return Fim::Erro(e); }
+    }
+    aplicar(&ver, &final_, &dir)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn baixar(a: &ureq::Agent, url: &str, chave: &str, tmp: &Path, final_: &Path, tam: u64, digest: Option<&str>, progresso: &AtomicU32, cancelar: &AtomicBool) -> Result<(), String> {
+    use sha2::Digest;
+    // a API responde com um redirecionamento para o arquivo; o ureq não repassa a chave para lá
+    let mut r = a.get(url)
+        .header("Authorization", &format!("Bearer {chave}"))
+        .header("Accept", "application/octet-stream")
+        .config().timeout_global(Some(std::time::Duration::from_secs(3600))).build()
+        .call().map_err(|_| "não deu para baixar a atualização".to_string())?;
+    let mut f = std::fs::File::create(tmp).map_err(|_| "sem espaço ou sem permissão para salvar a atualização".to_string())?;
+    let mut rd = r.body_mut().with_config().limit(2 << 30).reader();
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut n = 0u64;
+    progresso.store(0, Ordering::Relaxed);
+    let erro = |m: &str| { let _ = std::fs::remove_file(tmp); Err(m.to_string()) };
+    loop {
+        if cancelar.load(Ordering::Relaxed) { return erro("cancelado"); }
+        match rd.read(&mut buf) {
+            Ok(0) => break,
+            Ok(k) => {
+                if f.write_all(&buf[..k]).is_err() { return erro("sem espaço para salvar a atualização"); }
+                h.update(&buf[..k]);
+                n += k as u64;
+                if tam > 0 { progresso.store((n.min(tam) * 10000 / tam) as u32, Ordering::Relaxed); }
+            }
+            Err(_) => return erro("a conexão caiu no meio do download"),
+        }
+    }
+    if f.sync_all().is_err() { return erro("não deu para gravar a atualização"); }
+    drop(f);
+    if tam > 0 && n != tam { return erro("download incompleto"); }
+    if let Some(d) = digest {
+        let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if got != d { return erro("o arquivo baixado não confere (sha256)"); }
+    }
+    std::fs::rename(tmp, final_).map_err(|_| "não deu para gravar a atualização".to_string())
+}
+
+fn aplicar(ver: &str, arq: &Path, dir: &Path) -> Fim {
+    if cfg!(windows) {
+        let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) else { return Fim::Erro("pasta do app não encontrada".into()) };
+        return match trocar_arquivos(arq, &exe_dir) {
+            Ok(()) => { let _ = std::fs::remove_dir_all(dir); Fim::Instalada(ver.to_string()) }
+            Err(e) => Fim::Erro(e),
+        };
+    }
+    if cfg!(feature = "kms") {
+        // sobras de outras versões não podem ficar: o initramfs pega o primeiro .tar
+        if let Ok(d) = std::fs::read_dir(dir) {
+            for e in d.flatten() {
+                let p = e.path();
+                if p != arq && p.extension().is_some_and(|x| x == "tar") { let _ = std::fs::remove_file(p); }
+            }
+        }
+    } else if let Ok(d) = std::fs::read_dir(dir) {
+        // Android: só o APK novo fica guardado
+        for e in d.flatten() { if e.path() != arq { let _ = std::fs::remove_file(e.path()); } }
+    }
+    Fim::Pronta(ver.to_string(), arq.to_path_buf())
+}
+
+/// Extrai o .zip por cima da pasta do app. Arquivo que já existe é renomeado para `.old` antes
+/// (o Windows deixa renomear um .exe/.dll em uso, mas não sobrescrever); `limpar_sobras` apaga depois.
+fn trocar_arquivos(zip: &Path, pasta: &Path) -> Result<(), String> {
+    let f = std::fs::File::open(zip).map_err(|_| "atualização sumiu".to_string())?;
+    let mut za = zip::ZipArchive::new(f).map_err(|_| "atualização com defeito".to_string())?;
+    for i in 0..za.len() {
+        let mut e = za.by_index(i).map_err(|_| "atualização com defeito".to_string())?;
+        let Some(rel) = e.enclosed_name() else { continue };
+        // os pacotes trazem tudo dentro de "Sing Arcade/"
+        let rel: PathBuf = rel.components().skip(1).collect();
+        if rel.as_os_str().is_empty() { continue; }
+        let dest = pasta.join(&rel);
+        if e.is_dir() { let _ = std::fs::create_dir_all(&dest); continue; }
+        if let Some(p) = dest.parent() { let _ = std::fs::create_dir_all(p); }
+        let novo = dest.with_file_name(format!("{}.novo", dest.file_name().unwrap_or_default().to_string_lossy()));
+        let mut out = std::fs::File::create(&novo).map_err(|_| "a pasta do app não aceita gravação (está em Arquivos de Programas?)".to_string())?;
+        std::io::copy(&mut e, &mut out).map_err(|_| "sem espaço para atualizar".to_string())?;
+        drop(out);
+        if dest.exists() {
+            let velho = dest.with_file_name(format!("{}.old", dest.file_name().unwrap_or_default().to_string_lossy()));
+            let _ = std::fs::remove_file(&velho);
+            if std::fs::rename(&dest, &velho).is_err() { let _ = std::fs::remove_file(&novo); return Err(format!("{} está em uso", rel.display())); }
+        }
+        std::fs::rename(&novo, &dest).map_err(|_| format!("não deu para trocar {}", rel.display()))?;
+    }
+    Ok(())
+}
+
+/// Apaga os `.old` que a última atualização deixou (só no Windows; barato: uma leitura de pasta).
+pub fn limpar_sobras() {
+    if !cfg!(windows) { return; }
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) else { return };
+    let mut pastas = vec![dir];
+    while let Some(d) = pastas.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { if p.file_name().is_some_and(|n| n == "mesa") { pastas.push(p); } continue; }
+            if p.extension().is_some_and(|x| x == "old") { let _ = std::fs::remove_file(p); }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn versoes() {
+        assert!(mais_nova("v0.5.1", "0.5.0"));
+        assert!(mais_nova("0.10.0", "0.9.9"));
+        assert!(!mais_nova("v0.5.0", "0.5.0"));
+        assert!(!mais_nova("0.4.9", "0.5.0"));
+    }
+    #[test]
+    fn chaves() {
+        assert_eq!(achar_chave("github_pat_11ABCDEFG0123456789_abcdefXYZ\n").as_deref(), Some("github_pat_11ABCDEFG0123456789_abcdefXYZ"));
+        assert_eq!(achar_chave("# comentário\nchave = ghp_abcdefghijklmnopqrstuvwxyz0123\n").as_deref(), Some("ghp_abcdefghijklmnopqrstuvwxyz0123"));
+        assert_eq!(achar_chave("chave=\n"), None);
+        assert_eq!(achar_chave("olá mundo"), None);
+    }
+    #[test]
+    fn troca_no_windows() {
+        let t = std::env::temp_dir().join(format!("sing-upd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("app/mesa")).unwrap();
+        std::fs::write(t.join("app/sing-arcade.exe"), b"velho").unwrap();
+        std::fs::write(t.join("app/mesa/opengl32.dll"), b"velho").unwrap();
+        let z = t.join("a.zip");
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&z).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            w.add_directory("Sing Arcade/", o).unwrap();
+            w.start_file("Sing Arcade/sing-arcade.exe", o).unwrap(); w.write_all(b"novo").unwrap();
+            w.start_file("Sing Arcade/mesa/opengl32.dll", o).unwrap(); w.write_all(b"novo").unwrap();
+            w.start_file("../fora.txt", o).unwrap(); w.write_all(b"x").unwrap();
+            w.finish().unwrap();
+        }
+        trocar_arquivos(&z, &t.join("app")).unwrap();
+        assert_eq!(std::fs::read(t.join("app/sing-arcade.exe")).unwrap(), b"novo");
+        assert_eq!(std::fs::read(t.join("app/sing-arcade.exe.old")).unwrap(), b"velho");
+        assert_eq!(std::fs::read(t.join("app/mesa/opengl32.dll")).unwrap(), b"novo");
+        assert!(!t.join("fora.txt").exists());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+}

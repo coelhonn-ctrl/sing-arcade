@@ -287,6 +287,32 @@ public final class Ponte {
         return d != null ? d.getName() : "";
     }
 
+    /**
+     * Atualização: abre o instalador do Android com o APK baixado em files/atualizacao/.
+     * Na primeira vez o Android pede para liberar "instalar apps desconhecidos" para a Sing Arcade;
+     * depois de liberar, é só tocar em Instalar atualização de novo.
+     */
+    public static void instalarApk(final Activity a, final String caminho) {
+        a.runOnUiThread(() -> {
+            try {
+                if (!a.getPackageManager().canRequestPackageInstalls()) {
+                    android.widget.Toast.makeText(a, "Libere a Sing Arcade para instalar a atualização e volte", android.widget.Toast.LENGTH_LONG).show();
+                    a.startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:" + a.getPackageName())));
+                    return;
+                }
+                String nome = new java.io.File(caminho).getName();
+                android.net.Uri u = android.net.Uri.parse("content://" + Arquivos.AUTORIDADE + "/" + android.net.Uri.encode(nome));
+                android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                i.setDataAndType(u, "application/vnd.android.package-archive");
+                i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                a.startActivity(i);
+            } catch (Exception e) {
+                android.util.Log.w("SingArcade", "instalarApk: " + e);
+            }
+        });
+    }
+
     public static void abrirLink(final Activity a, final String url) {
         a.runOnUiThread(() -> {
             try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
