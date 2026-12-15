@@ -52,15 +52,14 @@ impl Saves {
         let Some(mem) = core.save_ram() else { return };
         let crc = crc32(mem);
         if !force && crc == self.crc { return; }
-        let _ = std::fs::create_dir_all(&self.save_dir);
-        if std::fs::write(self.sram_path(), &*mem).is_ok() { self.crc = crc; }
+        // nunca grava por cima com o arquivo pela metade: um save de bateria cortado é jogo perdido
+        if crate::gravar_atomico(&self.sram_path(), mem).is_ok() { self.crc = crc; }
     }
 
     pub fn state_save(&self, core: &mut Core, fe: &mut dyn Frontend, slot: i32) -> Option<PathBuf> {
         let data = core.serialize(fe)?;
         let p = self.state_path(slot);
-        let _ = std::fs::create_dir_all(&self.state_dir);
-        std::fs::write(&p, data).ok()?;
+        crate::gravar_atomico(&p, &data).ok()?;
         Some(p)
     }
 

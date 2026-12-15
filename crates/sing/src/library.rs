@@ -97,8 +97,9 @@ fn parse_cfg(s: &mut Settings, cfg: &str, rom_dir: bool) {
         let n = v.trim().parse::<i32>().unwrap_or(0);
         match k {
             "rom_dir" => if rom_dir { s.rom_dir = v.to_string() },
-            "touch_opacity" => s.touch_opacity = n,
-            "touch_size" => s.touch_size = n,
+            // valores fora da faixa (arquivo editado à mão ou vindo de outro aparelho) não quebram a tela
+            "touch_opacity" => s.touch_opacity = n.clamp(0, 100),
+            "touch_size" => s.touch_size = n.clamp(70, 160),
             "vibrate" => s.vibrate = n != 0,
             "show_fps" => s.show_fps = n != 0,
             "smooth" => s.smooth = n != 0,
@@ -151,8 +152,7 @@ impl Library {
         }
         drop(d);
         let p = self.dir.join("biblioteca.tsv");
-        let tmp = self.dir.join("biblioteca.tsv.tmp");
-        if std::fs::write(&tmp, out).is_ok() { let _ = std::fs::rename(tmp, p); }
+        let _ = sing_libretro::gravar_atomico(&p, out.as_bytes());
     }
 
     pub fn save_settings(&self) {
@@ -161,7 +161,7 @@ impl Library {
         let mut out = format!("rom_dir={}\ntouch_opacity={}\ntouch_size={}\nvibrate={}\nshow_fps={}\nsmooth={}\nautosave={}\nauto_update={}\n",
             s.rom_dir, s.touch_opacity, s.touch_size, s.vibrate as i32, s.show_fps as i32, s.smooth as i32, s.autosave as i32, s.auto_update as i32);
         for (k, v) in &s.core_choice { out += &format!("core.{k}={v}\n"); }
-        let _ = std::fs::write(self.dir.join("central.cfg"), out);
+        let _ = sing_libretro::gravar_atomico(&self.dir.join("central.cfg"), out.as_bytes());
     }
 
     /// Configurações vindas de outro aparelho (sincronização): tudo menos a pasta de ROMs.
