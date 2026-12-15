@@ -34,14 +34,25 @@ nunca vai no código nem no chat.
 
 A chave fica em `github-chave.txt` na pasta de dados do app. "Apagar a chave" desliga as atualizações.
 
-## Publicar uma versão
+## Publicar uma versão (robô do GitHub)
 
-1. Suba `version` em `Cargo.toml` e, no Android, `versionCode`/`versionName` em `android/app/AndroidManifest.xml`.
-2. Compile: Windows (`cargo build --release -p sing --target x86_64-pc-windows-gnu` + `scripts/empacotar-windows.sh`),
-   Android (`android/compilar-apk.sh` leve e completo, com a chave pessoal), Sing OS
-   (`sing-os/montar-imagem.sh` com `ATUALIZACAO=...-singos-atualizacao.tar`).
-3. `scripts/publicar-release.sh X.Y.Z <pasta com os pacotes> notas.md <commit>`. O Release nasce
-   como rascunho e só é publicado depois que todos os arquivos subiram.
+1. Suba `version` em `Cargo.toml` e `versionCode` (+1) / `versionName` em `android/app/AndroidManifest.xml`.
+   Escreva as novidades em `docs/notas/X.Y.Z.md`.
+2. Merge na `main`.
+3. Aba **Actions → Publicar versão → Run workflow**. Ele compila Windows, Android (leve e completo)
+   e Sing OS (original, clone e o pacote de atualização), cria o Release `vX.Y.Z` como rascunho,
+   sobe tudo e só então publica. Leva uns 20 a 30 minutos.
+
+Uma vez só, em **Settings → Secrets and variables → Actions → New repository secret**:
+- `ANDROID_CHAVE_B64`: a `chave-pessoal.jks` em base64 (`base64 -w0 chave-pessoal.jks`).
+- `ANDROID_CHAVE_SENHA`: a senha dela.
+
+O robô usa o Release anterior como base: troca o `.exe` dentro dos `.zip` do Windows (que trazem
+runtime do VC++, Mesa e arquivos de apoio) e reaproveita os núcleos de dentro dos APKs. Por isso
+o primeiro Release (v0.5.0) foi subido à mão.
+
+Sem o robô: `scripts/empacotar-windows.sh`, `android/compilar-apk.sh`, `sing-os/montar-imagem.sh`
+(`ATUALIZACAO=`) e `scripts/publicar-release.sh`.
 
 Teste sem rede: `scripts/teste-atualizacao.py 8765` e
 `SING_TESTE_API=http://127.0.0.1:8765 SING_TESTE_SUFIXO=-teste.bin cargo test -p sing --lib update -- --include-ignored`.

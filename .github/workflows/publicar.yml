@@ -1,0 +1,138 @@
+# Publica uma versão: compila Windows, Android e Sing OS e cria o Release vX.Y.Z (versão do
+# Cargo.toml). Os apps se atualizam a partir desse Release.
+#
+# Como usar: suba a versão no Cargo.toml (e versionCode/versionName no AndroidManifest.xml),
+# faça o merge na main e rode "Publicar versão" na aba Actions (Run workflow).
+#
+# Precisa de:
+# - secrets ANDROID_CHAVE_B64 (a chave-pessoal.jks em base64) e ANDROID_CHAVE_SENHA;
+# - um Release anterior com os pacotes (os .zip do Windows trazem runtime do VC++, Mesa e arquivos
+#   de apoio; os APKs trazem os núcleos): daqui só troca o que é nosso.
+name: Publicar versão
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: never
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  versao:
+    runs-on: ubuntu-latest
+    outputs:
+      v: ${{ steps.v.outputs.v }}
+      anterior: ${{ steps.v.outputs.anterior }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if gh release view "v$v" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::O Release v$v já existe. Suba a versão no Cargo.toml."; exit 1
+          fi
+          grep -q "android:versionName=\"$v\"" android/app/AndroidManifest.xml || { echo "::error::versionName do AndroidManifest.xml não é $v"; exit 1; }
+          ant=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName) || { echo "::error::Falta um Release anterior com os pacotes"; exit 1; }
+          echo "v=$v" >> "$GITHUB_OUTPUT"; echo "anterior=$ant" >> "$GITHUB_OUTPUT"
+          echo "versão $v (base: $ant)"
+
+  windows:
+    needs: versao
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 zip
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: cargo build --release -p sing --target x86_64-pc-windows-gnu
+      - run: |
+          mkdir -p base saida
+          gh release download "${{ needs.versao.outputs.anterior }}" -R "$GITHUB_REPOSITORY" -D base -p '*-windows-leve.zip' -p '*-windows-completo.zip'
+          scripts/empacotar-windows.sh "${{ needs.versao.outputs.v }}" base saida
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: saida/*, retention-days: 3, compression-level: 0 }
+
+  android:
+    needs: versao
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SDK e NDK (os caminhos do .cargo/config.toml são /opt/android-sdk)
+        run: |
+          sudo ln -sfn "$ANDROID_HOME" /opt/android-sdk
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;35.0.0" "ndk;28.2.13676358" >/dev/null
+          rustup target add aarch64-linux-android
+      - name: Núcleos (tirados dos APKs do Release anterior)
+        run: |
+          mkdir -p base
+          gh release download "${{ needs.versao.outputs.anterior }}" -R "$GITHUB_REPOSITORY" -D base -p '*-android-leve.apk' -p '*-android-completo.apk'
+          for t in leve completo; do
+            mkdir -p "nuc-$t" "x-$t"
+            unzip -qo base/*-android-$t.apk 'lib/arm64-v8a/*' -d "x-$t"
+            for f in x-$t/lib/arm64-v8a/lib*_libretro_android.so; do cp "$f" "nuc-$t/$(basename "$f" | sed 's/^lib//')"; done
+            echo "$t: $(ls nuc-$t | wc -l) núcleos"
+          done
+      - name: APKs
+        env:
+          SING_CHAVE_SENHA: ${{ secrets.ANDROID_CHAVE_SENHA }}
+          CHAVE_B64: ${{ secrets.ANDROID_CHAVE_B64 }}
+        run: |
+          [ -n "$CHAVE_B64" ] && [ -n "$SING_CHAVE_SENHA" ] || { echo "::error::Faltam os secrets ANDROID_CHAVE_B64 e ANDROID_CHAVE_SENHA"; exit 1; }
+          export CHAVE=$RUNNER_TEMP/chave.jks
+          echo "$CHAVE_B64" | base64 -d > "$CHAVE"
+          mkdir -p saida
+          for t in leve completo; do
+            SDK=/opt/android-sdk android/compilar-apk.sh "$PWD/nuc-$t"
+            cp android/saida/SingArcade.apk "saida/SingArcade-${{ needs.versao.outputs.v }}-android-$t.apk"
+          done
+          rm -f "$CHAVE"
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: saida/*, retention-days: 3, compression-level: 0 }
+
+  singos:
+    needs: versao
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq squashfs-tools dosfstools mtools exfatprogs u-boot-tools zstd fdisk kmod zip
+          pip install -q ziglang
+          cargo install -q cargo-zigbuild
+          rustup target add aarch64-unknown-linux-gnu
+      - name: Binários aarch64 (Cortex-A35, glibc 2.31)
+        env: { RUSTFLAGS: "-C target-cpu=cortex-a35" }
+        run: |
+          export PATH="$PATH:$(python3 -c 'import ziglang,os;print(os.path.dirname(ziglang.__file__))')"
+          cargo zigbuild --release -p sing --no-default-features --features kms --target aarch64-unknown-linux-gnu.2.31
+          cargo zigbuild --release -p sing-init --target aarch64-unknown-linux-gnu.2.31
+          mkdir -p bin && cp target/aarch64-unknown-linux-gnu/release/{sing-arcade,sing-init} bin/
+      - name: Imagens e pacote de atualização
+        run: |
+          v=${{ needs.versao.outputs.v }}; mkdir -p saida
+          for t in original clone; do
+            extra=""; [ $t = original ] && extra="ATUALIZACAO=$PWD/saida/SingArcade-$v-singos-atualizacao.tar"
+            sudo env $extra TRAB="$RUNNER_TEMP/trab" bash sing-os/montar-imagem.sh $t "$PWD/saida/SingOS-R36S-$t-$v.img" "$PWD/bin"
+            (cd saida && sudo zip -q -9 "SingOS-R36S-$t-$v.zip" "SingOS-R36S-$t-$v.img" && sudo rm "SingOS-R36S-$t-$v.img")
+          done
+          sudo chown -R "$USER" saida
+      - uses: actions/upload-artifact@v4
+        with: { name: singos, path: saida/*, retention-days: 3, compression-level: 0 }
+
+  publicar:
+    needs: [versao, windows, android, singos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: pacotes, merge-multiple: true }
+      - name: Release (rascunho até todos os arquivos subirem)
+        run: |
+          v=${{ needs.versao.outputs.v }}
+          ls -la pacotes
+          notas=docs/notas/$v.md
+          [ -f "$notas" ] || { echo "Sing Arcade $v" > "$RUNNER_TEMP/notas.md"; notas=$RUNNER_TEMP/notas.md; }
+          gh release create "v$v" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Sing Arcade $v" --notes-file "$notas" --draft pacotes/*
+          gh release edit "v$v" -R "$GITHUB_REPOSITORY" --draft=false --latest
