@@ -1,5 +1,8 @@
 //! Configurações: as linhas de cada categoria e o que cada uma muda.
 use super::*;
+use crate::library::Settings;
+
+fn ligado(b: bool) -> &'static str { if b { "LIGADO" } else { "DESLIGADO" } }
 
 impl Central {
     /// Linhas de Configurações → Sobre que cuidam da atualização pelo GitHub.
@@ -39,119 +42,139 @@ impl Central {
     pub(super) fn build_settings(&mut self, p: &Plat) {
         self.srows.clear();
         let set = self.lib.settings();
-        let onoff = |b: bool| if b { "LIGADO" } else { "DESLIGADO" };
         match self.set_cat {
-            0 => {
-                self.srow(RowKind::Action, 1, "Pasta de ROMs", &set.rom_dir, "Um console por pasta: snes, nes, gba, gb, gbc, md, ps1, n64, psp, nds, dc, arcade…");
-                let v = format!("{} jogos", self.order_all.len());
-                self.srow(RowKind::Action, 2, if self.scanning { "Procurando jogos…" } else { "Procurar jogos agora" }, &v, "Lê a pasta de novo. Também acontece sozinho toda vez que a central abre.");
-                let st = self.net.st.status.lock().unwrap().clone();
-                let busy = self.net.st.busy.load(Ordering::Acquire);
-                let v = if busy && self.net.st.core_state.load(Ordering::Acquire) != 1 {
-                    format!("{}%", self.net.st.progress.load(Ordering::Acquire) / 100)
-                } else if st.is_empty() { "libretro-thumbnails".into() } else { st };
-                self.srow(RowKind::Action, 3, "Baixar capas reais", &v, "Capa e uma tela de cada jogo, do acervo aberto do libretro (o mesmo do RetroArch).");
-                if !self.touch_ui { self.srow(RowKind::Action, 4, "Abrir a pasta de ROMs", "", "Abre no gerenciador de arquivos para você colocar jogos."); }
-                let b = self.user.join("bios").to_string_lossy().into_owned();
-                self.srow(RowKind::Info, 0, "BIOS", &b, "Coloque aqui as BIOS que você tem (Saturn, PS1 opcional). A central nunca baixa BIOS.");
-                let s = self.user.join("saves").to_string_lossy().into_owned();
-                self.srow(RowKind::Info, 0, "Saves e estados", &s, "Mesmos nomes do RetroArch: dá para copiar saves antigos para cá.");
-            }
-            1 => {
-                let dl_id = self.net.st.core_id.lock().unwrap().clone();
-                let dl_on = self.net.st.core_state.load(Ordering::Acquire) == 1;
-                let missing = self.missing_cores().len();
-                let v = if dl_on && self.net.st.busy.load(Ordering::Acquire) { self.net.st.status.lock().unwrap().clone() } else if missing == 0 { "todos instalados".into() } else { format!("faltam {missing}") };
-                self.srow(RowKind::Action, 5, "Baixar todos os núcleos", &v, "Baixa de uma vez os emuladores que não vieram no app (precisa de internet; alguns são grandes).");
-                for (s, sd) in SYSTEMS.iter().enumerate() {
-                    let cdef = self.lib.core_for(s);
-                    let id = cdef.plat_id();
-                    let nopt = sd.cores.len();
-                    let cp = self.core_installed(id);
-                    let st = if dl_on && dl_id == id { "baixando…" } else if let Some(p) = &cp { if self.core_embedded(p) { "embutido" } else { "instalado" } } else if self.touch_ui { "toque para baixar" } else { "clique para baixar" };
-                    let v = format!("{} · {st}", cdef.label);
-                    let help = match self.rating(sd.weight) { 2 => "Pesado para este aparelho: pode engasgar.", 1 => "Roda com ajustes automáticos para este aparelho.", _ => "" };
-                    self.srow(if nopt > 1 { RowKind::Choice } else { RowKind::Action }, 100 + s, sd.name, &v, help);
-                }
-            }
-            2 => {
-                if self.touch_ui {
-                    self.srow(RowKind::Choice, 20, "Opacidade dos botões na tela", &format!("{}%", set.touch_opacity), "Os botões somem sozinhos quando um controle é usado.");
-                    self.srow(RowKind::Choice, 21, "Tamanho dos botões na tela", &format!("{}%", set.touch_size), "Também dá para mudar no meio do jogo: menu de pausa → Tamanho dos botões.");
-                    self.srow(RowKind::Toggle, 22, "Vibrar ao tocar", onoff(set.vibrate), "");
-                } else {
-                    self.srow(RowKind::Info, 0, "Teclado no jogo", "Setas · Z X A S · Enter · Esc", "Z=B, X=A, A=Y, S=X, Q/W=L/R, Enter=Start, Backspace=Select, Esc=menu, Tab=acelerar.");
-                }
-                let mut np = 0;
-                for i in 0..MAX_PADS {
-                    let pd = p.pad(i);
-                    if pd.connected {
-                        let name = if pd.name.is_empty() { "Controle".to_string() } else { pd.name.clone() };
-                        self.srow(RowKind::Info, 0, &name, &format!("Jogador {}", i + 1), "");
-                        np += 1;
-                    }
-                }
-                if np == 0 {
-                    let help = if self.touch_ui { "Pareie um controle Bluetooth no Android e aperte qualquer botão. Xbox, DualShock, DualSense, 8BitDo e genéricos funcionam." }
-                        else { "Conecte por USB ou Bluetooth e aperte qualquer botão. Xbox, DualShock, DualSense, 8BitDo e genéricos funcionam." };
-                    self.srow(RowKind::Info, 0, "Nenhum controle detectado ainda", "", help);
-                }
-            }
-            3 => {
-                self.srow(RowKind::Toggle, 30, "Salvamento automático", onoff(set.autosave), "Salva o jogo a cada 5 minutos e ao sair. Ao reabrir, pergunta se continua dele ou abre normalmente. Dá para desligar jogo por jogo no menu de pausa.");
-                self.srow(RowKind::Toggle, 31, "Imagem suave", onoff(set.smooth), "Desligado: pixels nítidos (recomendado para 2D).");
-                self.srow(RowKind::Toggle, 32, "Mostrar quadros por segundo", onoff(set.show_fps), "");
-            }
-            4 => {
-                let busy = self.net.st.ach_busy.load(Ordering::Acquire);
-                match self.ach_user.clone() {
-                    Some(u) => self.srow(RowKind::Action, 40, "Conta do RetroAchievements", &u, "Conquistas dos jogos emulados. Só o token fica guardado, nunca a senha."),
-                    None => self.srow(RowKind::Action, 40, "Conta do RetroAchievements", "Entrar", "Conquistas dos jogos emulados. Só o token fica guardado, nunca a senha."),
-                }
-                let v = if busy { self.net.st.status.lock().unwrap().clone() } else if self.ach_queue > 0 { format!("{} na fila", self.ach_queue) } else { "em dia".into() };
-                self.srow(RowKind::Action, 41, "Sincronizar agora", &v, "Manda o que foi feito sem internet e busca as conquistas dos jogos novos.");
-                self.srow(RowKind::Action, 42, "Ver conquistas", "", "Também pelo troféu no alto da tela.");
-                self.srow(RowKind::Info, 0, "Sem internet", "funciona", "As conquistas desbloqueiam offline e sobem quando a conexão voltar.");
-                self.srow(RowKind::Info, 0, "O que fica guardado", "só o necessário", "Regras dos jogos da biblioteca, o que você desbloqueou e os ícones das conquistas que você tem.");
-                if self.ach_user.is_some() { self.srow(RowKind::Action, 43, "Sair da conta", "", "O que ainda não subiu continua na fila para a próxima conta."); }
-                if busy { self.wake(0.3); }
-            }
-            5 => {
-                self.srow(RowKind::Action, 60, "Sincronizar com outro aparelho", "abrir", "Os dois aparelhos na mesma rede, com esta tela aberta nos dois.");
-                self.srow(RowKind::Info, 0, "Clonar como meu", "tudo", "Jogos, capas, perfis, saves, conquistas, conta RetroAchievements, configurações, BIOS e redes Wi-Fi.");
-                self.srow(RowKind::Info, 0, "Só jogos", "todos, uma plataforma ou escolhidos", "Para o aparelho de outra pessoa: contas e senhas nunca vão.");
-                self.srow(RowKind::Info, 0, "Segurança", "cifrado de ponta a ponta", "Os dois mostram o mesmo código de 6 dígitos para você conferir. Depois, tudo vai cifrado (X25519 + ChaCha20-Poly1305).");
-                self.srow(RowKind::Info, 0, "Se a conexão cair", "nada se perde", "Cada arquivo só troca o antigo quando chega inteiro e conferido (SHA-256). Na próxima vez, continua de onde parou.");
-                self.srow(RowKind::Info, 0, "Leveza", "só com a tela aberta", "Fora da tela de sincronização, nada fica ligado nem escutando a rede.");
-            }
-            _ => {
-                if self.t - self.mem_t > 1.0 { self.mem_kb = crate::plat::read_mem_kb().0; self.mem_t = self.t; }
-                let mem = if self.mem_kb > 0 { format!("{:.1} MB", self.mem_kb as f64 / 1024.0) } else { "—".into() };
-                self.srow(RowKind::Info, 0, "Memória da central agora", &mem, "Memória real deste processo. Durante o jogo, a central sai da memória e fica só o player.");
-                let os = if cfg!(target_os = "android") { "Android" } else if cfg!(windows) { "Windows" } else { "Linux" };
-                self.srow(RowKind::Info, 0, "Versão", &format!("Sing Arcade {VERSION} · {os} · Rust"), "");
-                self.update_rows();
-                if let Some(l) = std::fs::read_to_string(self.data.join("diagnostico.txt")).ok().and_then(|t| t.lines().last().map(String::from)) {
-                    let f: Vec<&str> = l.splitn(3, '\t').collect();
-                    if f.len() == 3 { self.srow(RowKind::Info, 0, "Último fechamento inesperado", f[0], &format!("{} · {}", f[1], f[2])); }
-                }
-                if let Some(d) = self.dev.clone() {
-                    self.srow(RowKind::Info, 0, "Aparelho", &d.raw.model, "");
-                    self.srow(RowKind::Info, 0, "Chip", &d.raw.soc, "");
-                    let v = if d.raw.max_mhz > 0 { format!("{} núcleos · até {:.1} GHz · {:.1} GB de RAM", d.raw.cores, d.raw.max_mhz as f64 / 1000.0, d.raw.ram_mb as f64 / 1024.0) }
-                        else { format!("{} núcleos · {:.1} GB de RAM", d.raw.cores, d.raw.ram_mb as f64 / 1024.0) };
-                    self.srow(RowKind::Info, 0, "Processador e memória", &v, "");
-                    self.srow(RowKind::Info, 0, "GPU", &d.raw.gpu, "");
-                    let why = format!("Pela {}. PSP, N64, DC, PS1 e DS se ajustam a isso.", d.reason);
-                    self.srow(RowKind::Info, 0, "Nível do aparelho", &format!("{} ({} de 4)", device::tier_name(d.tier), d.tier), &why);
-                }
-                let v = format!("{} de {}", self.covers.loaded(), self.covers.max_loaded);
-                self.srow(RowKind::Info, 0, "Capas na memória de vídeo", &v, "Só as que estão na tela e em volta; as outras são soltas sozinhas.");
-                self.srow(RowKind::Info, 0, "Núcleos", "libretro (buildbot oficial)", "Os principais vêm com o app; os outros são baixados quando aparece um jogo do console.");
-                self.srow(RowKind::Info, 0, "Uso", "Pessoal, sem ROMs nem BIOS", "A central nunca baixa nem inclui jogos, BIOS, firmware ou chaves.");
-            }
+            0 => self.linhas_biblioteca(&set),
+            1 => self.linhas_nucleos(),
+            2 => self.linhas_controles(&set, p),
+            3 => self.linhas_jogo(&set),
+            4 => self.linhas_conquistas(),
+            5 => self.linhas_sincronizar(),
+            _ => self.linhas_sobre(),
         }
         if self.set_sel >= self.srows.len() { self.set_sel = self.srows.len().saturating_sub(1); }
+    }
+
+    /// Biblioteca: pasta de ROMs, procura, capas, BIOS e saves.
+    fn linhas_biblioteca(&mut self, set: &Settings) {
+        self.srow(RowKind::Action, 1, "Pasta de ROMs", &set.rom_dir, "Um console por pasta: snes, nes, gba, gb, gbc, md, ps1, n64, psp, nds, dc, arcade…");
+        let v = format!("{} jogos", self.order_all.len());
+        self.srow(RowKind::Action, 2, if self.scanning { "Procurando jogos…" } else { "Procurar jogos agora" }, &v, "Lê a pasta de novo. Também acontece sozinho toda vez que a central abre.");
+        let st = self.net.st.status.lock().unwrap().clone();
+        let busy = self.net.st.busy.load(Ordering::Acquire);
+        let v = if busy && self.net.st.core_state.load(Ordering::Acquire) != 1 {
+            format!("{}%", self.net.st.progress.load(Ordering::Acquire) / 100)
+        } else if st.is_empty() { "libretro-thumbnails".into() } else { st };
+        self.srow(RowKind::Action, 3, "Baixar capas reais", &v, "Capa e uma tela de cada jogo, do acervo aberto do libretro (o mesmo do RetroArch).");
+        if !self.touch_ui { self.srow(RowKind::Action, 4, "Abrir a pasta de ROMs", "", "Abre no gerenciador de arquivos para você colocar jogos."); }
+        let b = self.user.join("bios").to_string_lossy().into_owned();
+        self.srow(RowKind::Info, 0, "BIOS", &b, "Coloque aqui as BIOS que você tem (Saturn, PS1 opcional). A central nunca baixa BIOS.");
+        let s = self.user.join("saves").to_string_lossy().into_owned();
+        self.srow(RowKind::Info, 0, "Saves e estados", &s, "Mesmos nomes do RetroArch: dá para copiar saves antigos para cá.");
+    }
+
+    /// Núcleos: baixar todos e o emulador de cada console.
+    fn linhas_nucleos(&mut self) {
+        let dl_id = self.net.st.core_id.lock().unwrap().clone();
+        let dl_on = self.net.st.core_state.load(Ordering::Acquire) == 1;
+        let missing = self.missing_cores().len();
+        let v = if dl_on && self.net.st.busy.load(Ordering::Acquire) { self.net.st.status.lock().unwrap().clone() } else if missing == 0 { "todos instalados".into() } else { format!("faltam {missing}") };
+        self.srow(RowKind::Action, 5, "Baixar todos os núcleos", &v, "Baixa de uma vez os emuladores que não vieram no app (precisa de internet; alguns são grandes).");
+        for (s, sd) in SYSTEMS.iter().enumerate() {
+            let cdef = self.lib.core_for(s);
+            let id = cdef.plat_id();
+            let nopt = sd.cores.len();
+            let cp = self.core_installed(id);
+            let st = if dl_on && dl_id == id { "baixando…" } else if let Some(p) = &cp { if self.core_embedded(p) { "embutido" } else { "instalado" } } else if self.touch_ui { "toque para baixar" } else { "clique para baixar" };
+            let v = format!("{} · {st}", cdef.label);
+            let help = match self.rating(sd.weight) { 2 => "Pesado para este aparelho: pode engasgar.", 1 => "Roda com ajustes automáticos para este aparelho.", _ => "" };
+            self.srow(if nopt > 1 { RowKind::Choice } else { RowKind::Action }, 100 + s, sd.name, &v, help);
+        }
+    }
+
+    /// Controles: botões na tela (toque) ou teclado, e os controles conectados.
+    fn linhas_controles(&mut self, set: &Settings, p: &Plat) {
+        if self.touch_ui {
+            self.srow(RowKind::Choice, 20, "Opacidade dos botões na tela", &format!("{}%", set.touch_opacity), "Os botões somem sozinhos quando um controle é usado.");
+            self.srow(RowKind::Choice, 21, "Tamanho dos botões na tela", &format!("{}%", set.touch_size), "Também dá para mudar no meio do jogo: menu de pausa → Tamanho dos botões.");
+            self.srow(RowKind::Toggle, 22, "Vibrar ao tocar", ligado(set.vibrate), "");
+        } else {
+            self.srow(RowKind::Info, 0, "Teclado no jogo", "Setas · Z X A S · Enter · Esc", "Z=B, X=A, A=Y, S=X, Q/W=L/R, Enter=Start, Backspace=Select, Esc=menu, Tab=acelerar.");
+        }
+        let mut np = 0;
+        for i in 0..MAX_PADS {
+            let pd = p.pad(i);
+            if pd.connected {
+                let name = if pd.name.is_empty() { "Controle".to_string() } else { pd.name.clone() };
+                self.srow(RowKind::Info, 0, &name, &format!("Jogador {}", i + 1), "");
+                np += 1;
+            }
+        }
+        if np == 0 {
+            let help = if self.touch_ui { "Pareie um controle Bluetooth no Android e aperte qualquer botão. Xbox, DualShock, DualSense, 8BitDo e genéricos funcionam." }
+                else { "Conecte por USB ou Bluetooth e aperte qualquer botão. Xbox, DualShock, DualSense, 8BitDo e genéricos funcionam." };
+            self.srow(RowKind::Info, 0, "Nenhum controle detectado ainda", "", help);
+        }
+    }
+
+    /// Jogo: salvamento automático, imagem e quadros por segundo.
+    fn linhas_jogo(&mut self, set: &Settings) {
+        self.srow(RowKind::Toggle, 30, "Salvamento automático", ligado(set.autosave), "Salva o jogo a cada 5 minutos e ao sair. Ao reabrir, pergunta se continua dele ou abre normalmente. Dá para desligar jogo por jogo no menu de pausa.");
+        self.srow(RowKind::Toggle, 31, "Imagem suave", ligado(set.smooth), "Desligado: pixels nítidos (recomendado para 2D).");
+        self.srow(RowKind::Toggle, 32, "Mostrar quadros por segundo", ligado(set.show_fps), "");
+    }
+
+    /// Conquistas: conta do RetroAchievements e sincronização.
+    fn linhas_conquistas(&mut self) {
+        let busy = self.net.st.ach_busy.load(Ordering::Acquire);
+        match self.ach_user.clone() {
+            Some(u) => self.srow(RowKind::Action, 40, "Conta do RetroAchievements", &u, "Conquistas dos jogos emulados. Só o token fica guardado, nunca a senha."),
+            None => self.srow(RowKind::Action, 40, "Conta do RetroAchievements", "Entrar", "Conquistas dos jogos emulados. Só o token fica guardado, nunca a senha."),
+        }
+        let v = if busy { self.net.st.status.lock().unwrap().clone() } else if self.ach_queue > 0 { format!("{} na fila", self.ach_queue) } else { "em dia".into() };
+        self.srow(RowKind::Action, 41, "Sincronizar agora", &v, "Manda o que foi feito sem internet e busca as conquistas dos jogos novos.");
+        self.srow(RowKind::Action, 42, "Ver conquistas", "", "Também pelo troféu no alto da tela.");
+        self.srow(RowKind::Info, 0, "Sem internet", "funciona", "As conquistas desbloqueiam offline e sobem quando a conexão voltar.");
+        self.srow(RowKind::Info, 0, "O que fica guardado", "só o necessário", "Regras dos jogos da biblioteca, o que você desbloqueou e os ícones das conquistas que você tem.");
+        if self.ach_user.is_some() { self.srow(RowKind::Action, 43, "Sair da conta", "", "O que ainda não subiu continua na fila para a próxima conta."); }
+        if busy { self.wake(0.3); }
+    }
+
+    /// Sincronizar com outro aparelho: o que é e como protege.
+    fn linhas_sincronizar(&mut self) {
+        self.srow(RowKind::Action, 60, "Sincronizar com outro aparelho", "abrir", "Os dois aparelhos na mesma rede, com esta tela aberta nos dois.");
+        self.srow(RowKind::Info, 0, "Clonar como meu", "tudo", "Jogos, capas, perfis, saves, conquistas, conta RetroAchievements, configurações, BIOS e redes Wi-Fi.");
+        self.srow(RowKind::Info, 0, "Só jogos", "todos, uma plataforma ou escolhidos", "Para o aparelho de outra pessoa: contas e senhas nunca vão.");
+        self.srow(RowKind::Info, 0, "Segurança", "cifrado de ponta a ponta", "Os dois mostram o mesmo código de 6 dígitos para você conferir. Depois, tudo vai cifrado (X25519 + ChaCha20-Poly1305).");
+        self.srow(RowKind::Info, 0, "Se a conexão cair", "nada se perde", "Cada arquivo só troca o antigo quando chega inteiro e conferido (SHA-256). Na próxima vez, continua de onde parou.");
+        self.srow(RowKind::Info, 0, "Leveza", "só com a tela aberta", "Fora da tela de sincronização, nada fica ligado nem escutando a rede.");
+    }
+
+    /// Sobre: memória, versão, atualização, diagnóstico e o aparelho.
+    fn linhas_sobre(&mut self) {
+        if self.t - self.mem_t > 1.0 { self.mem_kb = crate::plat::read_mem_kb().0; self.mem_t = self.t; }
+        let mem = if self.mem_kb > 0 { format!("{:.1} MB", self.mem_kb as f64 / 1024.0) } else { "—".into() };
+        self.srow(RowKind::Info, 0, "Memória da central agora", &mem, "Memória real deste processo. Durante o jogo, a central sai da memória e fica só o player.");
+        let os = if cfg!(target_os = "android") { "Android" } else if cfg!(windows) { "Windows" } else { "Linux" };
+        self.srow(RowKind::Info, 0, "Versão", &format!("Sing Arcade {VERSION} · {os} · Rust"), "");
+        self.update_rows();
+        if let Some(l) = std::fs::read_to_string(self.data.join("diagnostico.txt")).ok().and_then(|t| t.lines().last().map(String::from)) {
+            let f: Vec<&str> = l.splitn(3, '\t').collect();
+            if f.len() == 3 { self.srow(RowKind::Info, 0, "Último fechamento inesperado", f[0], &format!("{} · {}", f[1], f[2])); }
+        }
+        if let Some(d) = self.dev.clone() {
+            self.srow(RowKind::Info, 0, "Aparelho", &d.raw.model, "");
+            self.srow(RowKind::Info, 0, "Chip", &d.raw.soc, "");
+            let v = if d.raw.max_mhz > 0 { format!("{} núcleos · até {:.1} GHz · {:.1} GB de RAM", d.raw.cores, d.raw.max_mhz as f64 / 1000.0, d.raw.ram_mb as f64 / 1024.0) }
+                else { format!("{} núcleos · {:.1} GB de RAM", d.raw.cores, d.raw.ram_mb as f64 / 1024.0) };
+            self.srow(RowKind::Info, 0, "Processador e memória", &v, "");
+            self.srow(RowKind::Info, 0, "GPU", &d.raw.gpu, "");
+            let why = format!("Pela {}. PSP, N64, DC, PS1 e DS se ajustam a isso.", d.reason);
+            self.srow(RowKind::Info, 0, "Nível do aparelho", &format!("{} ({} de 4)", device::tier_name(d.tier), d.tier), &why);
+        }
+        let v = format!("{} de {}", self.covers.loaded(), self.covers.max_loaded);
+        self.srow(RowKind::Info, 0, "Capas na memória de vídeo", &v, "Só as que estão na tela e em volta; as outras são soltas sozinhas.");
+        self.srow(RowKind::Info, 0, "Núcleos", "libretro (buildbot oficial)", "Os principais vêm com o app; os outros são baixados quando aparece um jogo do console.");
+        self.srow(RowKind::Info, 0, "Uso", "Pessoal, sem ROMs nem BIOS", "A central nunca baixa nem inclui jogos, BIOS, firmware ou chaves.");
     }
 
     pub(super) fn settings_change(&mut self, p: &mut Plat, id: usize, dir: i32) {
