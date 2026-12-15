@@ -210,6 +210,22 @@ impl Plat {
         if self.has_storage_access() { self.ext_dir.join("SingArcade") } else { self.paths.data.clone() }
     }
     pub fn take_redraw(&mut self) -> bool { std::mem::take(&mut self.redraw) }
+    /// Sincronização aberta: pede ao Wi-Fi para deixar passar os anúncios de outros aparelhos
+    /// (sem isso, muitos celulares descartam broadcast para economizar bateria). Fechou, solta.
+    pub fn rede_local(&mut self, on: bool) { self.call("travaRede", "(Landroid/app/Activity;Z)V", &[self.act(), JValue::Bool(on as u8)]); }
+    /// Redes recebidas de outro aparelho viram sugestões do Android (a pessoa confirma na notificação).
+    pub fn add_wifi(&mut self, redes: &[(String, String)]) -> usize {
+        let mut env = self.env();
+        let (Ok(a), Ok(b)) = (env.new_object_array(redes.len() as i32, "java/lang/String", JObject::null()), env.new_object_array(redes.len() as i32, "java/lang/String", JObject::null())) else { return 0 };
+        for (i, (s, p)) in redes.iter().enumerate() {
+            if let (Ok(x), Ok(y)) = (env.new_string(s), env.new_string(p)) {
+                let _ = env.set_object_array_element(&a, i as i32, &x);
+                let _ = env.set_object_array_element(&b, i as i32, &y);
+            }
+        }
+        drop(env);
+        self.call("sugerirWifi", "(Landroid/app/Activity;[Ljava/lang/String;[Ljava/lang/String;)I", &[self.act(), JValue::Object(&a), JValue::Object(&b)]).and_then(|v| v.i().ok()).unwrap_or(0).max(0) as usize
+    }
     pub fn pick_folder(&mut self) { self.call("escolherPasta", "(Landroid/app/Activity;)V", &[self.act()]); }
     pub fn take_picked_folder(&mut self) -> Option<String> { self.call_string("pegarPasta", "()Ljava/lang/String;", &[]) }
     /// Pede usuário e senha do RetroAchievements num diálogo do Android (a senha não fica guardada).

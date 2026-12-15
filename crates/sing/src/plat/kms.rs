@@ -577,6 +577,8 @@ impl Plat {
     pub fn toggle_fullscreen(&mut self) {}
     pub fn user_dir(&self) -> PathBuf { self.paths.user.clone() }
     pub fn take_redraw(&mut self) -> bool { std::mem::take(&mut self.redraw) }
+    /// Sincronização aberta/fechada (só o Android precisa pedir algo ao sistema).
+    pub fn rede_local(&mut self, _on: bool) {}
     /// Sem diálogo de pastas no portátil: as ROMs ficam no cartão (pasta roms/ da partição de dados).
     pub fn pick_folder(&mut self) {}
     // Sem teclado no portátil: nome de perfil vira o sugerido (ou "Jogador N"); conta do

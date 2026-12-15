@@ -313,6 +313,65 @@ public final class Ponte {
         });
     }
 
+    // ---------- sincronização entre aparelhos ----------
+    private static android.net.wifi.WifiManager.MulticastLock trava;
+
+    /** Com a tela de sincronização aberta, o Wi-Fi deixa passar os anúncios dos outros aparelhos. */
+    public static synchronized void travaRede(Activity a, boolean ligar) {
+        try {
+            if (ligar && trava == null) {
+                android.net.wifi.WifiManager w = (android.net.wifi.WifiManager) a.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (w == null) return;
+                trava = w.createMulticastLock("SingArcade-sincronia");
+                trava.setReferenceCounted(false);
+                trava.acquire();
+            } else if (!ligar && trava != null) {
+                trava.release();
+                trava = null;
+            }
+        } catch (Exception e) {
+            android.util.Log.w("SingArcade", "travaRede: " + e);
+        }
+    }
+
+    /**
+     * Redes recebidas de outro aparelho (modo "clonar como meu"). O Android não deixa um app
+     * gravar redes direto: elas viram sugestões e o sistema pergunta uma vez se pode usar.
+     * Devolve quantas foram aceitas pelo sistema.
+     */
+    @SuppressWarnings("deprecation")
+    public static int sugerirWifi(Activity a, String[] redes, String[] senhas) {
+        try {
+            android.net.wifi.WifiManager w = (android.net.wifi.WifiManager) a.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (w == null) return 0;
+            if (Build.VERSION.SDK_INT >= 29) {
+                java.util.ArrayList<android.net.wifi.WifiNetworkSuggestion> l = new java.util.ArrayList<>();
+                for (int i = 0; i < redes.length; i++) {
+                    android.net.wifi.WifiNetworkSuggestion.Builder b = new android.net.wifi.WifiNetworkSuggestion.Builder().setSsid(redes[i]);
+                    if (senhas[i] != null && senhas[i].length() >= 8) b.setWpa2Passphrase(senhas[i]);
+                    else if (senhas[i] != null && !senhas[i].isEmpty()) continue;
+                    l.add(b.build());
+                }
+                if (l.isEmpty()) return 0;
+                int r = w.addNetworkSuggestions(l);
+                return r == android.net.wifi.WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS
+                    || r == android.net.wifi.WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE ? l.size() : 0;
+            }
+            int n = 0;
+            for (int i = 0; i < redes.length; i++) {
+                android.net.wifi.WifiConfiguration c = new android.net.wifi.WifiConfiguration();
+                c.SSID = "\"" + redes[i] + "\"";
+                if (senhas[i] == null || senhas[i].isEmpty()) c.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.NONE);
+                else c.preSharedKey = "\"" + senhas[i] + "\"";
+                if (w.addNetwork(c) != -1) n++;
+            }
+            return n;
+        } catch (Exception e) {
+            android.util.Log.w("SingArcade", "sugerirWifi: " + e);
+            return 0;
+        }
+    }
+
     public static void abrirLink(final Activity a, final String url) {
         a.runOnUiThread(() -> {
             try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
