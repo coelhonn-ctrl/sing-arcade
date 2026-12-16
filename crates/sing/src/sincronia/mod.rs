@@ -466,7 +466,10 @@ impl Sessao {
     fn pareou(&mut self) -> Result<(), String> {
         self.pareado = true;
         self.jogos = itens::jogos_locais(&self.lugar.lib);
-        let sistemas: Vec<&str> = crate::systems::SYSTEMS.iter().map(|s| s.id).collect();
+        // ports nem aparecem (na lista de jogos, de plataformas ou na escolha) se o outro não é Sing OS
+        let ports_ok = itens::ports_compativeis(&self.e().outro.plat);
+        if !ports_ok { self.jogos.retain(|j| crate::systems::SYSTEMS[j.sys].id != "ports"); }
+        let sistemas: Vec<&str> = crate::systems::SYSTEMS.iter().map(|s| s.id).filter(|id| *id != "ports" || ports_ok).collect();
         let tipos: Vec<&str> = itens::TIPOS.iter().map(|t| t.nome()).collect();
         let h = serde_json::json!({"sistemas": sistemas, "tipos": tipos, "wifi": wifi::exporta()}).to_string();
         self.mandar(b'H', h.as_bytes())?;
@@ -563,7 +566,7 @@ impl Sessao {
         let p = self.plano.clone().ok_or("sem plano")?;
         let outro = self.e().outro.clone();
         let ac = itens::Aceita {
-            sistemas: outro.sistemas.iter().cloned().collect(),
+            sistemas: outro.sistemas.iter().filter(|s| *s != "ports" || itens::ports_compativeis(&outro.plat)).cloned().collect(),
             tipos: outro.tipos.iter().cloned().collect(),
             mesma_plataforma: outro.plat == plataforma(),
         };
@@ -836,7 +839,12 @@ mod tests {
         let ps1 = crate::systems::by_id("ps1").unwrap();
         let p1 = da.join("ROMs/Super Nintendo/RPG/Jogo (USA).sfc").to_string_lossy().into_owned();
         let p2 = da.join("ROMs/ps1/Disco/d.cue").to_string_lossy().into_owned();
-        la.lib.mesclar_tempo(&[(p1.clone(), snes, 1, 2, 3600, 4), (p2, ps1, 1, 0, 0, 0)]);
+        // e um port (PortMaster): fora do Sing OS ele nem aparece e nunca passa
+        std::fs::create_dir_all(da.join("ROMs/ports/teste")).unwrap();
+        std::fs::write(da.join("ROMs/ports/Teste.sh"), "#!/bin/bash\nGAMEDIR=\"/$directory/ports/teste\"\n").unwrap();
+        std::fs::write(da.join("ROMs/ports/teste/dados.bin"), b"port").unwrap();
+        let p3 = da.join("ROMs/ports/Teste.sh").to_string_lossy().into_owned();
+        la.lib.mesclar_tempo(&[(p1.clone(), snes, 1, 2, 3600, 4), (p2, ps1, 1, 0, 0, 0), (p3, crate::systems::ports_index(), 1, 0, 0, 0)]);
         let g = la.lib.data.lock().unwrap().games[0].clone();
         let capa = crate::library::cover_path(&da, &g, false);
         std::fs::create_dir_all(capa.parent().unwrap()).unwrap();
@@ -875,6 +883,7 @@ mod tests {
         let eb = esperar(&b, Fase::Fim);
         assert!(eb.resumo.recarregar);
         drop(eb);
+        if !cfg!(feature = "kms") { assert!(!db.join("ROMs/ports").exists(), "port passou para um aparelho que não é Sing OS"); }
         let rb = itens::pastas_rom(&db.join("ROMs"));
         assert_eq!(std::fs::read(rb[&snes].join("RPG/Jogo (USA).sfc")).unwrap(), rom);
         assert_eq!(std::fs::read(db.join("ROMs/ps1/Disco/d.bin")).unwrap().len(), 1_300_000);

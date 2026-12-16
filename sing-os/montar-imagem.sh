@@ -42,7 +42,7 @@ pegar() {
 }
 for p in linux glibc gcc libdrm libmali mali-bifrost-r54p3 alsa-lib exfatprogs busybox u-boot u-boot-legacy; do pegar "$p"; done
 # ports (PortMaster): bash, Python, SDL2. Ficam só no disco; nada disso roda até abrir um port.
-for p in portmaster bash Python3 SDL2 SDL2_ttf SDL2_image SDL2_mixer libffi openssl zlib bzip2 xz expat sqlite ncurses readline freetype harfbuzz libpng libjpeg-turbo libogg libvorbis flac; do pegar "$p" || true; done
+for p in portmaster bash Python3 SDL2 SDL2_ttf SDL2_image SDL2_mixer libffi openssl zlib bzip2 xz expat sqlite ncurses readline freetype harfbuzz libpng libjpeg-turbo libogg libvorbis flac curl libidn2 nghttp2 dialog; do pegar "$p" || true; done
 # Wi-Fi por adaptador USB (o R36S não tem Wi-Fi): iwd + dbus, só sobem quando um adaptador aparece
 for p in iwd dbus kernel-firmware wireless-regdb; do pegar "$p" || true; done
 
@@ -132,6 +132,19 @@ mkdir -p usr/share/sing
 cp "$P"/portmaster/usr/config/PortMaster/release/PortMaster.zip usr/share/sing/PortMaster.zip
 install -m755 "$AQUI/ports/sing-portmaster" usr/share/sing/PortMaster.sh
 install -m644 "$AQUI/ports/mod_SingOS.txt" usr/share/sing/mod_SingOS.txt
+# ------------------------------------------------------------ lojas da comunidade (feitas para dArkOS/ArkOS)
+# R36S Store, R36S PORT HUB, R36SPORTSBR STORE e parecidas esperam os caminhos e programas do dArkOS:
+# /roms/ports, /roms/tools = /opt/system/Tools, /home/ark, /opt/inttools (gptokeyb), sudo, curl/wget, dialog.
+cp -a "$P"/curl/usr/bin/curl usr/bin/ 2>/dev/null && cp -a "$P"/curl/usr/lib/libcurl.so* usr/lib/
+cp -a "$P"/dialog/usr/bin/dialog usr/bin/ 2>/dev/null
+mkdir -p opt/system home opt/inttools
+ln -s /roms/tools opt/system/Tools
+ln -s /storage/.sing/home home/ark
+ln -s /roms/ports/PortMaster/gptokeyb opt/inttools/gptokeyb
+ln -s /roms/ports/PortMaster/gamecontrollerdb.txt opt/inttools/gamecontrollerdb.txt
+install -m644 "$AQUI/ports/keys.gptk" opt/inttools/keys.gptk
+install -m644 "$AQUI/ports/noshadows.dialogrc" opt/inttools/noshadows.dialogrc
+install -m755 "$AQUI/ports/sudo" usr/bin/sudo
 # ------------------------------------------------------------ Wi-Fi (adaptador USB)
 cp -a "$P"/iwd/usr/lib/iwd/iwd usr/bin/ 2>/dev/null || cp -a "$(find "$P"/iwd -name iwd -type f -perm -u+x | head -1)" usr/bin/iwd
 cp -a "$P"/dbus/usr/bin/dbus-daemon usr/bin/ 2>/dev/null
