@@ -194,7 +194,8 @@ pub static SYSTEMS: &[SystemDef] = &[
         cores: &[c("scummvm", "ScummVM", false, "")] },
     // Ports (PortMaster): jogos de PC recompilados para o portátil. Só no Sing OS (feature kms);
     // cada um é um script .sh em roms/ports que o sing-init roda com a central fora da memória.
-    SystemDef { id: "ports", name: "Ports", maker: "PortMaster", gen: "PC PORTADO", year: 2020, accent: 0xF2A93B, folders: "ports|port|portmaster", exts: "sh",
+    // roms/tools (menu Tools do ArkOS/dArkOS, onde lojas como a R36S Store instalam apps) entra junto.
+    SystemDef { id: "ports", name: "Ports", maker: "PortMaster", gen: "PC PORTADO", year: 2020, accent: 0xF2A93B, folders: "ports|port|portmaster|tools", exts: "sh",
         thumbs: "", bios: None, weight: 0, disc: false,
         cores: &[c("port", "PortMaster", true, "")] },
 ];

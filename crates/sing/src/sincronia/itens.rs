@@ -78,12 +78,32 @@ pub struct Jogo { pub sys: usize, pub titulo: String, pub g: Game, pub arquivos:
 
 pub fn jogos_locais(lib: &Library) -> Vec<Jogo> {
     let mut v: Vec<Jogo> = lib.data.lock().unwrap().games.iter().filter(|g| g.present).cloned().map(|g| {
-        let arquivos = arquivos_do_jogo(Path::new(&g.path));
+        let mut arquivos = arquivos_do_jogo(Path::new(&g.path));
+        if SYSTEMS[g.sys].id == "ports" { arquivos_do_port(Path::new(&g.path), &mut arquivos); }
         let tam = arquivos.iter().map(|a| std::fs::metadata(a).map(|m| m.len()).unwrap_or(0)).sum();
         Jogo { sys: g.sys, titulo: g.title.clone(), g, arquivos, tam }
-    }).collect();
+    }).filter(|j| !j.arquivos.is_empty()).collect();
     v.sort_by(|a, b| (a.sys, a.titulo.to_lowercase()).cmp(&(b.sys, b.titulo.to_lowercase())));
     v
+}
+
+/// Port (Sing OS): o script sozinho não roda; vão junto a pasta do jogo (GAMEDIR) e os runtimes
+/// do PortMaster que ele monta. A loja PortMaster em si é do sistema e nunca passa.
+fn arquivos_do_port(script: &Path, out: &mut Vec<PathBuf>) {
+    #[cfg(feature = "kms")]
+    if script == Path::new(crate::library::PORTMASTER) { out.clear(); return; }
+    if let Some(dir) = crate::library::port_gamedir(script) {
+        let mut achados = Vec::new();
+        if dir.is_dir() { varrer(&dir, &dir, &mut achados, 0); }
+        out.extend(achados.into_iter().map(|(_, p)| p));
+    }
+    out.extend(crate::library::port_runtimes(script));
+}
+
+/// Ports só passam de um Sing OS (R36S e parecidos) para outro: são programas Linux ARM de
+/// portátil, que não rodam no Windows nem no Android.
+pub fn ports_compativeis(plat_outro: &str) -> bool {
+    cfg!(feature = "kms") && plat_outro == "Sing OS"
 }
 
 /// O arquivo do jogo e os que ele cita (.cue → .bin, .gdi → faixas, .m3u → discos, .ccd → .img/.sub).
@@ -415,6 +435,8 @@ pub fn destino(l: &Lugar, pastas: &HashMap<usize, PathBuf>, tipo: Tipo, rel: &st
         Tipo::Rom => {
             let (sys_id, sub) = rel.split_once('/')?;
             let s = systems::by_id(sys_id)?;
+            // ports só entram num Sing OS
+            if sys_id == "ports" && !cfg!(feature = "kms") { return None; }
             pastas.get(&s).cloned().unwrap_or_else(|| l.rom_dir().join(sys_id)).join(sub)
         }
         Tipo::Capa | Tipo::Dados | Tipo::Caminhos => l.data.join(rel),
@@ -574,6 +596,29 @@ mod tests {
         std::fs::write(d.join("j (Track 2).bin"), b"b").unwrap();
         let v = arquivos_do_jogo(&d.join("j.cue"));
         assert_eq!(v.len(), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn port_leva_pasta_e_runtime() {
+        let d = std::env::temp_dir().join(format!("sing-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let ports = d.join("ports");
+        std::fs::create_dir_all(ports.join("jogo/conf")).unwrap();
+        std::fs::create_dir_all(ports.join("PortMaster/libs")).unwrap();
+        std::fs::write(ports.join("Jogo.sh"), "GAMEDIR=\"/$directory/ports/jogo\"\nruntime=\"mono-6.12\"\n").unwrap();
+        std::fs::write(ports.join("jogo/conf/a.ini"), b"a").unwrap();
+        std::fs::write(ports.join("jogo/jogo.aarch64"), b"b").unwrap();
+        std::fs::write(ports.join("PortMaster/libs/mono-6.12.squashfs"), b"c").unwrap();
+        std::fs::write(ports.join("PortMaster/libs/outro.squashfs"), b"d").unwrap();
+        let script = ports.join("Jogo.sh");
+        let mut v = arquivos_do_jogo(&script);
+        arquivos_do_port(&script, &mut v);
+        let mut rels: Vec<String> = v.iter().filter_map(|p| rel_rom(&d, crate::systems::ports_index(), p)).collect();
+        rels.sort();
+        assert_eq!(rels, ["ports/Jogo.sh", "ports/PortMaster/libs/mono-6.12.squashfs", "ports/jogo/conf/a.ini", "ports/jogo/jogo.aarch64"]);
+        assert!(!ports_compativeis("Windows") && !ports_compativeis("Android"));
+        assert_eq!(ports_compativeis("Sing OS"), cfg!(feature = "kms"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
