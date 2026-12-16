@@ -78,7 +78,7 @@ impl Central {
         let ok = p.has_storage_access();
         self.user = p.user_dir();
         if !ok && self.screen != Sc::Access { self.screen = Sc::Access; self.screen_t = self.t; }
-        else if ok && self.screen == Sc::Access { self.screen = Sc::Home; self.screen_t = self.t; self.lib.scan_async(); self.scanned = true; }
+        else if ok && self.screen == Sc::Access { self.screen = Sc::Home; self.screen_t = self.t; self.procurar_jogos(p); self.scanned = true; }
         self.check_picked(p);
         self.check_text(p);
         if let Some((u, pw)) = p.take_login() { self.net.login(u, pw, &self.pdata); self.show_toast("Entrando no RetroAchievements…", 3.0); }
@@ -89,7 +89,7 @@ impl Central {
             if !dir.is_empty() {
                 self.lib.data.lock().unwrap().set.rom_dir = dir;
                 self.lib.save_settings();
-                self.lib.scan_async();
+                self.procurar_jogos(p);
                 self.show_toast("Pasta escolhida. Procurando jogos…", 2.5);
             }
         }
@@ -108,7 +108,7 @@ impl Central {
         }
         if self.dev.is_none() { self.dev = Some(device::detect(p.device_info())); }
         self.check_access(p);
-        if !self.scanned && self.screen != Sc::Access { self.lib.scan_async(); self.scanned = true; }
+        if !self.scanned && self.screen != Sc::Access { self.procurar_jogos(p); self.scanned = true; }
     }
 }
 

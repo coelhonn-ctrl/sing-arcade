@@ -274,6 +274,8 @@ impl Central {
     fn core_installed(&self, id: &str) -> Option<PathBuf> {
         // ports não usam núcleo: quem roda é o script; "instalado" = PortMaster no sistema (só Sing OS)
         if id == PORT_CORE { return portmaster_sistema(); }
+        // jogos do próprio aparelho: quem roda é a loja ou o Android
+        if id == crate::systems::NATIVO { return Some(PathBuf::new()); }
         net::core_path(&self.data, &self.bundled, id)
     }
 

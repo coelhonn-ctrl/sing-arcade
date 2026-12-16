@@ -79,6 +79,9 @@ impl Central {
         self.srow(RowKind::Action, 1, "Pasta de ROMs", &set.rom_dir, "Um console por pasta: snes, nes, gba, gb, gbc, md, ps1, n64, psp, nds, dc, arcade…");
         let v = format!("{} jogos", self.order_all.len());
         self.srow(RowKind::Action, 2, if self.scanning { "Procurando jogos…" } else { "Procurar jogos agora" }, &v, "Lê a pasta de novo. Também acontece sozinho toda vez que a central abre.");
+        let help = if cfg!(target_os = "android") { "Além da pasta de ROMs: Download, Documents, Emulation/roms, RetroArch/roms e cartão SD, e os jogos instalados no celular (abrem direto daqui)." }
+            else { "Além da pasta de ROMs: Downloads, Documentos, Emulation/roms, RetroArch/roms e discos externos, e os jogos instalados pela Steam, GOG e Epic (abrem pela loja)." };
+        self.srow(RowKind::Toggle, 6, "Procurar no aparelho todo", ligado(set.procurar_aparelho), help);
         let st = self.net.st.status.lock().unwrap().clone();
         let busy = self.net.st.busy.load(Ordering::Acquire);
         let v = if busy && self.net.st.core_state.load(Ordering::Acquire) != 1 {
@@ -100,6 +103,7 @@ impl Central {
         let v = if dl_on && self.net.st.busy.load(Ordering::Acquire) { self.net.st.status.lock().unwrap().clone() } else if missing == 0 { "todos instalados".into() } else { format!("faltam {missing}") };
         self.srow(RowKind::Action, 5, "Baixar todos os núcleos", &v, "Baixa de uma vez os emuladores que não vieram no app (precisa de internet; alguns são grandes).");
         for (s, sd) in SYSTEMS.iter().enumerate() {
+            if crate::systems::is_native(s) { continue; }
             let cdef = self.lib.core_for(s);
             let id = cdef.plat_id();
             if id == PORT_CORE { self.portmaster_row(s); continue; }
@@ -234,6 +238,7 @@ impl Central {
                 20 => { s.touch_opacity += step * 10; if s.touch_opacity > 100 { s.touch_opacity = if dir != 0 { 100 } else { 30 }; } s.touch_opacity = s.touch_opacity.max(30); }
                 21 => { s.touch_size += step * 10; if s.touch_size > 160 { s.touch_size = if dir != 0 { 160 } else { 70 }; } s.touch_size = s.touch_size.max(70); }
                 22 => s.vibrate = !s.vibrate,
+                6 => s.procurar_aparelho = !s.procurar_aparelho,
                 30 => s.autosave = !s.autosave,
                 31 => s.smooth = !s.smooth,
                 32 => s.show_fps = !s.show_fps,
@@ -241,10 +246,14 @@ impl Central {
                 _ => changed = false,
             }
         }
-        if changed { self.lib.save_settings(); return; }
+        if changed {
+            self.lib.save_settings();
+            if id == 6 { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
+            return;
+        }
         match id {
             1 => p.pick_folder(),
-            2 => { self.lib.scan_async(); self.show_toast("Procurando jogos…", 2.0); }
+            2 => { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
             3 => { self.net.covers_now(); self.show_toast("Procurando capas…", 2.5); }
             4 => { let d = self.rom_dir.clone(); let _ = std::fs::create_dir_all(&d); p.open_url(&d); }
             40 => { p.ask_login(); }

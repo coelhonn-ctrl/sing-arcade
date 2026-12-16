@@ -378,6 +378,59 @@ public final class Ponte {
         });
     }
 
+    // ---------- jogos instalados no celular ----------
+    /**
+     * Apps marcados como jogo (categoria Jogo ou isGame no manifesto) que aparecem na tela inicial.
+     * Devolve "pacote\tnome" por linha. O ícone de cada um vira PNG em pastaCapas/pacote.png,
+     * só se ainda não existir (a central usa como capa).
+     */
+    public static String jogosInstalados(Activity a, String pastaCapas) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            android.content.pm.PackageManager pm = a.getPackageManager();
+            Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            java.util.HashSet<String> vistos = new java.util.HashSet<>();
+            for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(i, 0)) {
+                android.content.pm.ApplicationInfo ai = r.activityInfo.applicationInfo;
+                String pkg = ai.packageName;
+                if (pkg.equals(a.getPackageName()) || !vistos.add(pkg)) continue;
+                @SuppressWarnings("deprecation")
+                boolean jogo = (ai.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
+                    || ai.category == android.content.pm.ApplicationInfo.CATEGORY_GAME;
+                if (!jogo) continue;
+                String nome = String.valueOf(ai.loadLabel(pm)).replace('\t', ' ').replace('\n', ' ');
+                sb.append(pkg).append('\t').append(nome).append('\n');
+                File capa = new File(pastaCapas, pkg + ".png");
+                if (!capa.exists()) salvarIcone(ai.loadIcon(pm), capa);
+            }
+        } catch (Exception e) {
+            android.util.Log.w("SingArcade", "jogosInstalados: " + e);
+        }
+        return sb.toString();
+    }
+
+    private static void salvarIcone(android.graphics.drawable.Drawable d, File destino) {
+        try {
+            Bitmap b = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(b);
+            d.setBounds(0, 0, 192, 192);
+            d.draw(c);
+            File tmp = new File(destino.getPath() + ".parte");
+            try (FileOutputStream o = new FileOutputStream(tmp)) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
+            b.recycle();
+            if (!tmp.renameTo(destino)) tmp.delete();
+        } catch (Exception ignored) {}
+    }
+
+    public static void abrirApp(final Activity a, final String pacote) {
+        a.runOnUiThread(() -> {
+            try {
+                Intent i = a.getPackageManager().getLaunchIntentForPackage(pacote);
+                if (i != null) a.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {}
+        });
+    }
+
     // ---------- imagens ----------
     /** Decodifica já reduzido (inSampleSize) para não gastar memória com capas grandes. */
     public static Bitmap decodificar(String caminho, int maxw, int maxh, boolean rgb565) {
