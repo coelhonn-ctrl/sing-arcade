@@ -98,6 +98,7 @@ impl Video {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // mesmos dados que o núcleo entrega em retro_video_refresh
     pub fn frame(&mut self, gl: &glow::Context, data: *const std::ffi::c_void, w: u32, h: u32, pitch: usize, fmt: u32, geo: &GameGeometry) {
         if data.is_null() { return; } // quadro repetido: fica o anterior
         self.frame_w = w as i32;

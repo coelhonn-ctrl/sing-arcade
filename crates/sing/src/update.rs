@@ -100,7 +100,8 @@ pub fn apagar_chave(data: &Path) { let _ = std::fs::remove_file(chave_arquivo(da
 
 // ---------------------------------------------------------------- versões
 
-fn partes(v: &str) -> [u32; 3] {
+/// "v0.6.1", "0.6.1-beta" → [0, 6, 1]; o que não for número conta como 0.
+pub(crate) fn partes(v: &str) -> [u32; 3] {
     let mut r = [0; 3];
     for (i, p) in v.trim().trim_start_matches(['v', 'V']).split(['.', '-', '+']).take(3).enumerate() {
         r[i] = p.parse().unwrap_or(0);
@@ -225,7 +226,7 @@ fn novidades(a: &ureq::Agent, chave: Option<&str>, nova: &str) -> Option<Vec<Str
         .map(|x| (x["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string(), x["body"].as_str().unwrap_or("").to_string()))
         .filter(|(v, _)| mais_nova(v, VERSAO) && !mais_nova(v, nova))
         .collect();
-    rels.sort_by(|a, b| partes(&b.0).cmp(&partes(&a.0)));
+    rels.sort_by_key(|r| std::cmp::Reverse(partes(&r.0)));
     let out: Vec<String> = rels.iter().flat_map(|(v, b)| notas_de(v, b)).collect();
     (!out.is_empty()).then_some(out)
 }
@@ -271,7 +272,7 @@ fn baixar(a: &ureq::Agent, url: &str, chave: Option<&str>, tmp: &Path, final_: &
                 if f.write_all(&buf[..k]).is_err() { return erro("sem espaço para salvar a atualização"); }
                 h.update(&buf[..k]);
                 n += k as u64;
-                if tam > 0 { progresso.store((n.min(tam) * 10000 / tam) as u32, Ordering::Relaxed); }
+                if let Some(p) = (n.min(tam) * 10000).checked_div(tam) { progresso.store(p as u32, Ordering::Relaxed); }
             }
             Err(_) => return erro("a conexão caiu no meio do download"),
         }

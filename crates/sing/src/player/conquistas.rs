@@ -55,7 +55,8 @@ impl Conquistas {
         self.total = g.achs.len();
         self.done = g.achs.iter().filter(|a| have.contains(&a.id.to_string())).count();
         let (mem, size) = core.memory_fns();
-        let Some(mut rt) = sing_cheevos::Runtime::new(self.console, core.memory_map(), mem, size) else {
+        // o mapa e as funções de memória vêm do núcleo carregado, que vive mais que o avaliador
+        let Some(mut rt) = (unsafe { sing_cheevos::Runtime::new(self.console, core.memory_map(), mem, size) }) else {
             sing_libretro::log("conquistas: o núcleo não mostra a memória do jogo");
             return;
         };
@@ -97,8 +98,6 @@ impl Conquistas {
 
     /// Depois de reiniciar ou carregar estado.
     pub fn reset(&mut self) { if let Some(rt) = self.rt.as_mut() { rt.reset(); } }
-
-    pub fn showing(&self) -> bool { !self.banners.is_empty() }
 
     /// Aviso de desbloqueio no topo da tela.
     pub fn draw(&mut self, g: &mut Gfx, cw: f32, ch: f32, top: f32, now: f64) {

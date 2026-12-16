@@ -3,6 +3,8 @@
 //! - Bordas suaves sem MSAA: polígonos ganham uma franja de 1 px; círculos e cantos arredondados usam SDF.
 //! - Texto por campo de distância (SDF): um atlas de 1 MB serve todos os tamanhos.
 //! - Capas em RGB565 (metade da memória de RGBA).
+// primitivas de desenho recebem posição, tamanho, cor e opacidade soltos: agrupar só mudaria a forma das chamadas
+#![allow(clippy::too_many_arguments)]
 use glow::HasContext;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -772,10 +774,10 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32], n: usize) {
         z[k + 1] = 1e20;
     }
     k = 0;
-    for q in 0..n {
+    for (q, dist) in d.iter_mut().enumerate().take(n) {
         while z[k + 1] < q as f32 { k += 1; }
         let dq = q as f32 - v[k] as f32;
-        d[q] = dq * dq + f[v[k]];
+        *dist = dq * dq + f[v[k]];
     }
 }
 

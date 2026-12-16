@@ -190,7 +190,7 @@ fn words(s: &str) -> Vec<String> {
     for ch in s.chars() {
         match ch { '(' | '[' => depth += 1, ')' | ']' => { if depth > 0 { depth -= 1 } } _ if depth == 0 => s2.push(ch), _ => {} }
     }
-    s2.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && *w != "the").map(|w| normalize_name(w)).collect()
+    s2.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && *w != "the").map(normalize_name).collect()
 }
 
 fn word_sim(a: &[String], b: &[String]) -> f32 {

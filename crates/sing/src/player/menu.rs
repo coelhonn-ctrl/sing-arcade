@@ -71,6 +71,7 @@ pub struct Menu {
     trocar: Option<(i32, f64)>,
 }
 
+#[allow(clippy::too_many_arguments)] // desenho: os quatro cantos do trapézio
 fn trap(g: &mut Gfx, y0: f32, y1: f32, xl0: f32, xr0: f32, xl1: f32, xr1: f32, rgb: u32, a: f32) {
     g.quad(xl0, y0, xr0, y0, xr1, y1, xl1, y1, rgb, a);
 }
@@ -85,7 +86,6 @@ impl Menu {
             back_box: (0.0, 0.0, 0.0, 0.0), drag: None, s: 1.0, insets: [0.0; 4], touch_size: None, autosave: None, auto_when: String::new(), trocar: None }
     }
 
-    pub fn is_active(&self, now: f64) -> bool { self.open || (now < self.toast_until && !self.toast.is_empty()) }
     pub fn is_open_for_input(&self) -> bool { self.open && !self.closing }
 
     pub fn show(&mut self, now: f64, ctx: &Ctx) {
