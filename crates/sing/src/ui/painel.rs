@@ -82,9 +82,7 @@ impl Central {
         g.text_fit(F_TITLE, fs, x, ty + (1.0 - k) * 10.0 * u, right_col - x, TEXT, a * k, &tup, 0.0);
         let cdef = self.lib.core_for(s);
         let cp = self.core_installed(cdef.plat_id());
-        // jogo da loja ou app do celular roda fora da central: não dá para medir o tempo daqui
-        let tempo = if crate::systems::is_native(s) { "fora da central".to_string() } else { fmt_duration(gm.seconds) };
-        let v = [tempo, fmt_date(gm.added), gm.sessions.to_string(), cdef.label.to_string()];
+        let v = [fmt_duration(gm.seconds), fmt_date(gm.added), gm.sessions.to_string(), cdef.label.to_string()];
         let lb = ["TEMPO JOGADO", "CHEGOU EM", "SESSÕES", "RODA COM"];
         let mut sx = x;
         let sy = ty + 26.0 * u;
@@ -102,7 +100,11 @@ impl Central {
             sx += tw.max(g.text_w(F_MONO, 9.5 * u, lb[i], 2.2 * u)) + 30.0 * u;
             if sx > right_col - 40.0 * u { break; }
         }
-        if let Some(b) = sd.bios { g.text_fit(F_TEXT, 10.5 * u, x, sy + 40.0 * u, right_col - x, YELLOW, a * k, b, 0.0); }
+        let mut ly = sy + 40.0 * u;
+        if let Some(b) = sd.bios { g.text_fit(F_TEXT, 10.5 * u, x, ly, right_col - x, YELLOW, a * k, b, 0.0); ly += 16.0 * u; }
+        if cfg!(target_os = "android") {
+            if let Some(av) = crate::externos::aviso_celular(sd.id) { g.text_fit(F_TEXT, 10.5 * u, x, ly, right_col - x, RED, a * k, &format!("Não recomendado no celular: {av}"), 0.0); }
+        }
         let pf = self.pad_mode && self.panel_btn == 1;
         self.btn_primary(g, right_col + 20.0 * u, ty - 26.0 * u, 118.0 * u, 40.0 * u, "Jogar", pf, A::Play, gi, a);
         self.btn_outline(g, right_col + 148.0 * u, ty - 26.0 * u, 122.0 * u, 40.0 * u, "Catálogo", false, A::Catalog, 0, a);

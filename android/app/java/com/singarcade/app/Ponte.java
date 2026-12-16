@@ -301,8 +301,11 @@ public final class Ponte {
                         android.net.Uri.parse("package:" + a.getPackageName())));
                     return;
                 }
-                String nome = new java.io.File(caminho).getName();
-                android.net.Uri u = android.net.Uri.parse("content://" + Arquivos.AUTORIDADE + "/" + android.net.Uri.encode(nome));
+                java.io.File arq = new java.io.File(caminho);
+                String nome = arq.getName();
+                // APK de emulador externo fica em files/emuladores/; o da atualização em files/atualizacao/
+                String pasta = arq.getParentFile() != null && "emuladores".equals(arq.getParentFile().getName()) ? "emuladores/" : "";
+                android.net.Uri u = android.net.Uri.parse("content://" + Arquivos.AUTORIDADE + "/" + pasta + android.net.Uri.encode(nome));
                 android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW);
                 i.setDataAndType(u, "application/vnd.android.package-archive");
                 i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -311,6 +314,71 @@ public final class Ponte {
                 android.util.Log.w("SingArcade", "instalarApk: " + e);
             }
         });
+    }
+
+    // ---------- emuladores externos (PS3, PS4, Switch…) ----------
+    /** Dos pacotes pedidos, os instalados (um por linha). */
+    public static String pacotesInstalados(Activity a, String[] nomes) {
+        StringBuilder sb = new StringBuilder();
+        android.content.pm.PackageManager pm = a.getPackageManager();
+        for (String n : nomes) {
+            try { pm.getPackageInfo(n, 0); sb.append(n).append('\n'); } catch (Exception ignored) {}
+        }
+        return sb.toString();
+    }
+
+    /** Pacote de um APK baixado, antes de instalar. */
+    public static String pacoteDoApk(Activity a, String caminho) {
+        try {
+            android.content.pm.PackageInfo pi = a.getPackageManager().getPackageArchiveInfo(caminho, 0);
+            return pi != null ? pi.packageName : "";
+        } catch (Exception e) { return ""; }
+    }
+
+    /** Arquivo de jogo visto pelo outro app: content:// da Sing Arcade, só leitura (sem dar acesso a mais nada). */
+    static Uri uriDoJogo(String caminho) {
+        return Uri.parse("content://" + Arquivos.AUTORIDADE + "/rom" + Uri.encode(caminho, "/"));
+    }
+
+    /**
+     * Abre o jogo no emulador externo. extras: "s\tnome\tvalor" (texto), "u\tnome\tcaminho" (vira content://),
+     * "a\tnome\tv1\u001fv2" (lista). Se a atividade indicada não existir nesta versão do emulador, tenta
+     * abrir o arquivo pelo app e, por fim, só abre o app.
+     */
+    public static boolean abrirEmulador(Activity a, String pacote, String atividade, String acao, String dado, String[] extras) {
+        Intent i = new Intent(acao.isEmpty() ? Intent.ACTION_VIEW : acao);
+        boolean temJogo = !dado.isEmpty();
+        if (temJogo) {
+            Uri u = uriDoJogo(dado);
+            i.setDataAndType(u, "application/octet-stream");
+            i.setClipData(android.content.ClipData.newRawUri("jogo", u));
+        }
+        for (String e : extras) {
+            String[] p = e.split("\t", 3);
+            if (p.length < 3) continue;
+            if (p[0].equals("a")) i.putExtra(p[1], p[2].split("\u001f"));
+            else if (p[0].equals("u")) {
+                Uri u = uriDoJogo(p[2]);
+                i.putExtra(p[1], u.toString());
+                i.setClipData(android.content.ClipData.newRawUri("jogo", u));
+                temJogo = true;
+            } else i.putExtra(p[1], p[2]);
+        }
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (!atividade.isEmpty()) {
+            i.setClassName(pacote, atividade);
+            try { a.startActivity(i); return true; } catch (Exception e) { android.util.Log.w("SingArcade", "abrirEmulador: " + e); }
+        }
+        if (temJogo) {
+            Intent v = new Intent(Intent.ACTION_VIEW);
+            v.setPackage(pacote);
+            v.setDataAndType(uriDoJogo(dado.isEmpty() ? "" : dado), "application/octet-stream");
+            v.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (!dado.isEmpty()) { try { a.startActivity(v); return true; } catch (Exception ignored) {} }
+        }
+        Intent l = a.getPackageManager().getLaunchIntentForPackage(pacote);
+        if (l == null) return false;
+        try { a.startActivity(l); return atividade.isEmpty() && !temJogo; } catch (Exception e) { return false; }
     }
 
     // ---------- sincronização entre aparelhos ----------
@@ -375,59 +443,6 @@ public final class Ponte {
     public static void abrirLink(final Activity a, final String url) {
         a.runOnUiThread(() -> {
             try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
-        });
-    }
-
-    // ---------- jogos instalados no celular ----------
-    /**
-     * Apps marcados como jogo (categoria Jogo ou isGame no manifesto) que aparecem na tela inicial.
-     * Devolve "pacote\tnome" por linha. O ícone de cada um vira PNG em pastaCapas/pacote.png,
-     * só se ainda não existir (a central usa como capa).
-     */
-    public static String jogosInstalados(Activity a, String pastaCapas) {
-        StringBuilder sb = new StringBuilder();
-        try {
-            android.content.pm.PackageManager pm = a.getPackageManager();
-            Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-            java.util.HashSet<String> vistos = new java.util.HashSet<>();
-            for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(i, 0)) {
-                android.content.pm.ApplicationInfo ai = r.activityInfo.applicationInfo;
-                String pkg = ai.packageName;
-                if (pkg.equals(a.getPackageName()) || !vistos.add(pkg)) continue;
-                @SuppressWarnings("deprecation")
-                boolean jogo = (ai.flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME) != 0
-                    || ai.category == android.content.pm.ApplicationInfo.CATEGORY_GAME;
-                if (!jogo) continue;
-                String nome = String.valueOf(ai.loadLabel(pm)).replace('\t', ' ').replace('\n', ' ');
-                sb.append(pkg).append('\t').append(nome).append('\n');
-                File capa = new File(pastaCapas, pkg + ".png");
-                if (!capa.exists()) salvarIcone(ai.loadIcon(pm), capa);
-            }
-        } catch (Exception e) {
-            android.util.Log.w("SingArcade", "jogosInstalados: " + e);
-        }
-        return sb.toString();
-    }
-
-    private static void salvarIcone(android.graphics.drawable.Drawable d, File destino) {
-        try {
-            Bitmap b = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888);
-            android.graphics.Canvas c = new android.graphics.Canvas(b);
-            d.setBounds(0, 0, 192, 192);
-            d.draw(c);
-            File tmp = new File(destino.getPath() + ".parte");
-            try (FileOutputStream o = new FileOutputStream(tmp)) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
-            b.recycle();
-            if (!tmp.renameTo(destino)) tmp.delete();
-        } catch (Exception ignored) {}
-    }
-
-    public static void abrirApp(final Activity a, final String pacote) {
-        a.runOnUiThread(() -> {
-            try {
-                Intent i = a.getPackageManager().getLaunchIntentForPackage(pacote);
-                if (i != null) a.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (Exception ignored) {}
         });
     }
 

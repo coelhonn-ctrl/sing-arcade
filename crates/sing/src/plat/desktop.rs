@@ -205,22 +205,16 @@ impl Plat {
     }
     /// Só o Android precisa: no PC a troca é feita direto pela atualização.
     pub fn install_update(&mut self, _path: &str) {}
+    /// Emuladores externos (só o Android pergunta ao sistema; no PC a central procura o executável).
+    pub fn pacotes_instalados(&mut self, _nomes: &[String]) -> Vec<String> { Vec::new() }
+    pub fn abrir_emulador(&mut self, _p: &crate::externos::PedidoAndroid) -> bool { false }
+    pub fn pacote_do_apk(&mut self, _apk: &str) -> Option<String> { None }
     pub fn open_url(&self, url: &str) {
         #[cfg(windows)]
         let _ = std::process::Command::new("explorer").arg(url).spawn();
         #[cfg(not(windows))]
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
-    /// Jogo instalado no PC: link da loja (steam://, com.epicgames.launcher://) ou executável (GOG).
-    pub fn abrir_nativo(&mut self, alvo: &str) {
-        if alvo.contains("://") { self.open_url(alvo); return; }
-        let exe = std::path::Path::new(alvo);
-        let mut c = std::process::Command::new(exe);
-        if let Some(d) = exe.parent() { c.current_dir(d); }
-        if let Err(e) = c.spawn() { sing_libretro::log(&format!("não abriu {alvo}: {e}")); }
-    }
-    /// Só o Android tem apps de jogo; os jogos das lojas do PC a biblioteca acha sozinha.
-    pub fn jogos_instalados(&mut self, _capas: &std::path::Path) -> Vec<crate::instalados::Achado> { Vec::new() }
     pub fn toggle_fullscreen(&mut self) {
         let f = if self.window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) };
         self.window.set_fullscreen(f);
@@ -569,6 +563,11 @@ fn vigiar(args: &[String]) {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sing-arcade"));
     let resultado = dirs().data.join("ultimo-jogo.json");
     let _ = std::fs::remove_file(&resultado);
+    if args.first().map(String::as_str) == Some("--externo") {
+        vigiar_externo(&args[1..], &resultado);
+        reabrir_central(&exe);
+        return;
+    }
     let fim = std::process::Command::new(&exe).arg("--jogo").args(args).env(VIGIADO, "1").status();
     if !resultado.is_file() {
         let rom = args.iter().position(|a| a == "--rom").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
@@ -593,7 +592,11 @@ fn vigiar(args: &[String]) {
         let msg = format!("O emulador fechou de repente ({como}). Se repetir, tente outro núcleo em Configurações → Núcleos.");
         let _ = sing_libretro::gravar_atomico(&resultado, format!("{{\"path\":\"{}\",\"seconds\":0,\"reason\":\"error\",\"errorKind\":\"crash\",\"error\":\"{}\"}}", crate::json_esc(&rom), crate::json_esc(&msg)).as_bytes());
     }
-    let mut c = std::process::Command::new(&exe);
+    reabrir_central(&exe);
+}
+
+fn reabrir_central(exe: &std::path::Path) {
+    let mut c = std::process::Command::new(exe);
     c.arg("--voltou");
     #[cfg(windows)]
     {
@@ -601,6 +604,31 @@ fn vigiar(args: &[String]) {
         c.creation_flags(0x0000_0008); // DETACHED_PROCESS
     }
     if let Err(e) = c.spawn() { log_line(&format!("não reabri a central: {e}")); }
+}
+
+/// Emulador externo (RPCS3, Eden, shadPS4…): `rom executável argumentos…`. Roda com a pasta dele
+/// como pasta atual (alguns procuram os arquivos ao lado do .exe), espera fechar e grava o tempo
+/// jogado. Se fechar logo de cara com erro, a central mostra o motivo provável.
+fn vigiar_externo(args: &[String], resultado: &std::path::Path) {
+    let (Some(rom), Some(prog)) = (args.first(), args.get(1)) else { return };
+    let nome = std::path::Path::new(prog).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut c = std::process::Command::new(prog);
+    c.args(&args[2..]);
+    if let Some(d) = std::path::Path::new(prog).parent() { c.current_dir(d); }
+    let ini = Instant::now();
+    let fim = c.status();
+    let secs = ini.elapsed().as_secs_f64();
+    let erro = match &fim {
+        Err(e) => Some(format!("O {nome} não abriu ({e}).")),
+        Ok(s) if !s.success() && secs < 5.0 => Some(format!("O {nome} fechou logo ao abrir ({}). Confira no próprio emulador o firmware/chaves e se o jogo está no formato certo.",
+            s.code().map(|c| format!("código {c}")).unwrap_or_else(|| "sem código".into()))),
+        _ => None,
+    };
+    let json = match &erro {
+        Some(m) => { log_line(m); format!("{{\"path\":\"{}\",\"seconds\":{secs:.1},\"reason\":\"error\",\"errorKind\":\"externo\",\"error\":\"{}\"}}", crate::json_esc(rom), crate::json_esc(m)) }
+        None => format!("{{\"path\":\"{}\",\"seconds\":{secs:.1},\"reason\":\"user\"}}", crate::json_esc(rom)),
+    };
+    let _ = sing_libretro::gravar_atomico(resultado, json.as_bytes());
 }
 
 /// Opções da linha de comando: as de teste da central e, depois de `--jogo`, os argumentos do jogo.

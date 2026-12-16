@@ -78,7 +78,7 @@ impl Central {
         let ok = p.has_storage_access();
         self.user = p.user_dir();
         if !ok && self.screen != Sc::Access { self.screen = Sc::Access; self.screen_t = self.t; }
-        else if ok && self.screen == Sc::Access { self.screen = Sc::Home; self.screen_t = self.t; self.procurar_jogos(p); self.scanned = true; }
+        else if ok && self.screen == Sc::Access { self.screen = Sc::Home; self.screen_t = self.t; self.lib.scan_async(); self.scanned = true; }
         self.check_picked(p);
         self.check_text(p);
         if let Some((u, pw)) = p.take_login() { self.net.login(u, pw, &self.pdata); self.show_toast("Entrando no RetroAchievements…", 3.0); }
@@ -86,10 +86,11 @@ impl Central {
 
     fn check_picked(&mut self, p: &mut Plat) {
         if let Some(dir) = p.take_picked_folder() {
+            if self.pasta_do_externo(p, &dir) { return; }
             if !dir.is_empty() {
                 self.lib.data.lock().unwrap().set.rom_dir = dir;
                 self.lib.save_settings();
-                self.procurar_jogos(p);
+                self.lib.scan_async();
                 self.show_toast("Pasta escolhida. Procurando jogos…", 2.5);
             }
         }
@@ -108,7 +109,7 @@ impl Central {
         }
         if self.dev.is_none() { self.dev = Some(device::detect(p.device_info())); }
         self.check_access(p);
-        if !self.scanned && self.screen != Sc::Access { self.procurar_jogos(p); self.scanned = true; }
+        if !self.scanned && self.screen != Sc::Access { self.lib.scan_async(); self.scanned = true; }
     }
 }
 
@@ -157,6 +158,8 @@ impl Central {
         match what {
             "painel" => self.select_tab(n as i32),
             "catalogo" => { self.select_tab(n as i32); self.go(Sc::Catalog); }
+            // Configurações → Núcleos com a linha N selecionada (ver os emuladores externos lá embaixo)
+            "nucleos" => { self.go(Sc::Settings); self.set_cat = 1; self.set_sel = n; self.pad_mode = true; }
             "config" => { self.go(Sc::Settings); self.set_cat = n.min(SET_CATS.len() - 1); }
             "perfis" => {
                 self.open_profiles();
@@ -164,7 +167,11 @@ impl Central {
                 if n >= 3 { self.prof_edit = Some(self.profiles.len().saturating_sub(1)); self.dlg_t = self.t; }
             }
             "conquistas" => { self.ach_filter = n.min(conquistas::ACH_FILTERS.len() - 1); self.ach_banners.clear(); self.open_achievements(); }
-            "dialogo" => { self.dlg_core = true; self.dlg_t = self.t; self.dlg_msg = "ppsspp".into(); }
+            "dialogo" => { self.dlg_core = true; self.dlg_t = self.t; self.dlg_msg = if n == 2 { "ext:rpcs3".into() } else { "ppsspp".into() }; }
+            // aviso do celular sobre o primeiro jogo da lista (o console vem dele)
+            // abre o jogo N da lista (testes de ponta a ponta do emulador externo)
+            "jogar" => if let Some(&gi) = self.order_all.get(n.saturating_sub(1)) { self.launch(p, gi); },
+            "aviso" => { self.dlg_all = 4; self.dlg_all_sel = 1; self.dlg_game = 0; self.dlg_t = self.t; }
             "todos" => {
                 self.all_asked = true;
                 if n == 3 { self.do_action(p, A::AllGo, 0); } else { self.dlg_all = n.clamp(1, 2) as u8; self.dlg_t = self.t; }
@@ -238,6 +245,7 @@ impl Central {
         if runs != self.runs_seen { self.runs_seen = runs; let m = st.status.lock().unwrap().clone(); self.show_toast(&m, 4.0); }
         let cv = st.covers_version.load(Ordering::Acquire);
         if cv != self.covers_seen { self.covers_seen = cv; self.covers.forget_missing(); self.wake(0.3); }
+        self.acompanhar_externo(p);
         // o núcleo que faltava chegou: abre o jogo que estava esperando por ele
         if self.dlg_core && st.core_state.load(Ordering::Acquire) == 2 && *st.core_id.lock().unwrap() == self.dlg_msg {
             self.dlg_core = false;
@@ -294,6 +302,7 @@ impl Screen for Central {
         self.perguntas_de_abertura();
         self.acompanhar_atualizacao(p);
         self.acompanhar_rede(p);
+        self.atualizar_externos(p, false);
         if self.screen == Sc::Home && self.recs.len() > 1 && self.t >= self.hero_switch_at && !self.tc.down { self.hero_go(self.hero_i as i32 + 1); }
         let Some(mut g) = self.gfx.take() else { return Flow::Wait(Some(0.3)) };
         if self.covers.pump(&mut g, self.t) { self.wake(0.1); }

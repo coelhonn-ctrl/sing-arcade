@@ -51,6 +51,7 @@ impl Central {
 
     fn draw_dialog_all(&mut self, g: &mut Gfx) {
         if self.dlg_all == 3 { self.draw_dialog_update(g); return; }
+        if self.dlg_all == 4 { self.draw_dialog_aviso(g); return; }
         let u = self.u;
         let a = ease_out((self.t - self.dlg_t) / 0.25) as f32;
         g.rect(0.0, 0.0, self.w, self.h, BG, 0.8 * a);
@@ -110,14 +111,21 @@ impl Central {
         g.para(x, y, w, h, 18.0 * u, SURF, a);
         g.para(x, y, w * 0.4, 4.0 * u, u, self.accent, a);
         self.mono_label(g, x + 30.0 * u, y + 30.0 * u, "PRIMEIRA VEZ NESTE CONSOLE", self.accent, a);
-        g.text_fit(F_BOLD, 17.0 * u, x + 30.0 * u, y + 58.0 * u, w - 60.0 * u, TEXT, a, &format!("Baixando o núcleo {}", self.dlg_msg), 0.0);
-        let msg = if self.touch_ui { "Depois disso, ele fica no celular e o jogo abre direto." } else { "Depois disso, ele fica no computador e o jogo abre direto." };
+        let ext = crate::externos::por_id(&self.dlg_msg);
+        let titulo = match ext { Some(e) => format!("Baixando o emulador {}", e.nome), None => format!("Baixando o núcleo {}", self.dlg_msg) };
+        g.text_fit(F_BOLD, 17.0 * u, x + 30.0 * u, y + 58.0 * u, w - 60.0 * u, TEXT, a, &titulo, 0.0);
+        let msg = match (ext.is_some(), cfg!(target_os = "android")) {
+            (true, true) => "Do site oficial. Depois o Android pede para confirmar a instalação.",
+            (true, false) => "Do site oficial. Depois disso, ele fica no computador e o jogo abre direto.",
+            (false, true) => "Depois disso, ele fica no celular e o jogo abre direto.",
+            (false, false) => "Depois disso, ele fica no computador e o jogo abre direto.",
+        };
         g.text_fit(F_TEXT, 11.5 * u, x + 30.0 * u, y + 78.0 * u, w - 60.0 * u, SOFT, a, msg, 0.0);
         let cs = self.net.st.core_state.load(Ordering::Acquire);
         let pr = match cs { 1 => self.net.st.progress.load(Ordering::Acquire) as f32 / 10000.0, 2 => 1.0, _ => 0.0 };
         g.rect(x + 30.0 * u, y + 98.0 * u, w - 80.0 * u, 4.0 * u, LINE, a);
         g.rect(x + 30.0 * u, y + 98.0 * u, (w - 80.0 * u) * pr, 4.0 * u, self.accent, a);
-        if cs == 3 { g.text(F_TEXT, 11.5 * u, x + 30.0 * u, y + 124.0 * u, RED, a, "Não deu para baixar. Confira a internet e tente de novo.", 0.0); }
+        if cs == 3 { g.text(F_TEXT, 11.5 * u, x + 30.0 * u, y + 124.0 * u, RED, a, &self.erro_download(), 0.0); }
         self.btn_outline(g, x + w - 130.0 * u, y + h - 44.0 * u, 100.0 * u, 30.0 * u, if cs == 3 { "Fechar" } else { "Cancelar" }, false, A::DlgCancel, 0, a);
         self.wake(0.2);
     }

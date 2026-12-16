@@ -25,6 +25,7 @@ mod controle;    // direcional e botões do controle/teclado
 mod desenho;     // logo, ícones, capas e botões reutilizáveis
 mod diagnostico; // como o último jogo terminou, diagnostico.txt
 mod dialogos;    // janelas por cima da tela e o aviso no rodapé
+mod externo;     // emuladores externos (PS3, PS4, Switch…) e o aviso do celular
 mod inicio;      // Início (carrossel e fileiras)
 mod jogo;        // abrir um jogo
 mod laco;        // eventos, quadro e desenho de cada tela (impl Screen)
@@ -61,7 +62,7 @@ const Z_COUNT: usize = 4;
 enum Tg { None, Page, RowPlat, RowRecent, RowPlayed, Panel, Tabs, Cat, Set, Hero, Ach, Sync }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum A { Drag, HeroDrag, Tab, Gear, HeroPlay, HeroPanel, Platform, Game, PanelGame, Play, Catalog, BackPanel, CatMode, CatGame, SetCat, SetRow, SetLeft, SetRight, Access, Pick, Rescan, DlgCancel, HeroDot, AllGo, AllLater, UpdGo, Trophy, AchFilter, AchLogin, Avatar, ProfPick, ProfNew, ProfGo, ProfManage, ProfRename, ProfDelete, ProfEditClose, SyncRow, SyncLeft, SyncRight, SyncBtn }
+enum A { Drag, HeroDrag, Tab, Gear, HeroPlay, HeroPanel, Platform, Game, PanelGame, Play, Catalog, BackPanel, CatMode, CatGame, SetCat, SetRow, SetLeft, SetRight, Access, Pick, Rescan, DlgCancel, AvisoGo, HeroDot, AllGo, AllLater, UpdGo, Trophy, AchFilter, AchLogin, Avatar, ProfPick, ProfNew, ProfGo, ProfManage, ProfRename, ProfDelete, ProfEditClose, SyncRow, SyncLeft, SyncRight, SyncBtn }
 
 #[derive(Clone, Copy)]
 struct Hit { x: f32, y: f32, w: f32, h: f32, act: A, arg: usize }
@@ -121,8 +122,11 @@ pub struct Central {
     set_cat: usize, set_sel: usize, set_scroll: f32, srows: Vec<SRow>,
     // diálogo / aviso
     dlg_core: bool, dlg_game: usize, dlg_msg: String, dlg_t: f64,
-    /// tela de baixar todos os emuladores: 0 fechada, 1 pergunta, 2 baixando/fim
+    /// janelas: 0 fechada, 1 baixar todos (pergunta), 2 baixando/fim, 3 atualização, 4 aviso do celular
     dlg_all: u8, dlg_all_sel: usize, all_asked: bool,
+    // emuladores externos: os instalados (executável ou pacote Android), quando conferiu,
+    // para qual o seletor de pasta foi aberto e os consoles cujo aviso do celular já foi aceito
+    ext_achados: Vec<(&'static str, PathBuf)>, ext_t: f64, ext_pick: Option<&'static crate::externos::Externo>, aviso_ok: Vec<&'static str>,
     // conquistas
     ach_list: Vec<crate::cheevos::View>, ach_filter: usize, ach_scroll: f32, ach_vel: f32, ach_sel: usize,
     ach_ver_seen: u32, ach_runs_seen: u32, ach_synced: bool, ach_queue: usize, ach_user: Option<String>,
@@ -200,6 +204,7 @@ impl Central {
             set_cat: 0, set_sel: 0, set_scroll: 0.0, srows: Vec::new(),
             dlg_core: false, dlg_game: 0, dlg_msg: String::new(), dlg_t: 0.0,
             dlg_all: 0, dlg_all_sel: 0, all_asked: false,
+            ext_achados: Vec::new(), ext_t: -100.0, ext_pick: None, aviso_ok: Vec::new(),
             ach_list: Vec::new(), ach_filter: 0, ach_scroll: 0.0, ach_vel: 0.0, ach_sel: 0, ach_ver_seen: 0, ach_runs_seen: 0, ach_synced: false,
             ach_queue: 0, ach_user: None, ach_banners: VecDeque::new(), ach_banner_t: 0.0, ach_from: Sc::Home,
             profiles: profs, prof, pdata, prof_sel: prof, prof_manage: false, prof_edit: None, prof_from: Sc::Home, prof_btn: -1, text_for: 0, upd_runs_seen: 0, upd_forced: false, upd_pending: false, upd_scroll: 0,
@@ -257,7 +262,8 @@ impl Central {
         for sd in SYSTEMS.iter() {
             for c in sd.cores.iter() {
                 let id = c.plat_id();
-                if id.is_empty() || id == PORT_CORE || !net::core_available(id) || v.iter().any(|x| x == id) || self.core_installed(id).is_some() { continue; }
+                // emuladores externos ficam fora do "baixar todos": são grandes e cada um tem seu instalador
+                if id.is_empty() || id == PORT_CORE || crate::externos::e_externo(id) || !c.disponivel() || v.iter().any(|x| x == id) || self.core_installed(id).is_some() { continue; }
                 v.push(id.into());
             }
         }
@@ -274,8 +280,7 @@ impl Central {
     fn core_installed(&self, id: &str) -> Option<PathBuf> {
         // ports não usam núcleo: quem roda é o script; "instalado" = PortMaster no sistema (só Sing OS)
         if id == PORT_CORE { return portmaster_sistema(); }
-        // jogos do próprio aparelho: quem roda é a loja ou o Android
-        if id == crate::systems::NATIVO { return Some(PathBuf::new()); }
+        if let Some(e) = crate::externos::por_id(id) { return self.ext_instalado(e); }
         net::core_path(&self.data, &self.bundled, id)
     }
 

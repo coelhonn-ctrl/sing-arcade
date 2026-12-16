@@ -1,6 +1,8 @@
 # Sing Arcade
 
-Central de jogos com emuladores libretro, em Rust. Um código só para:
+Central de jogos com emuladores libretro, em Rust. Consoles sem núcleo libretro (PS3, PS4, Switch,
+Xbox, Xbox 360, PS Vita, Wii U) rodam em emuladores externos que a central baixa da fonte oficial
+e abre direto no jogo (`crates/sing/src/externos.rs`; nunca no Sing OS). Um código só para:
 
 - **Windows / Linux (PC):** `cargo build --release -p sing` (Windows: `--target x86_64-pc-windows-gnu`). Binário `sing-arcade`.
 - **Android:** `android/compilar-apk.sh <pasta com núcleos>` (precisa da chave pessoal fora do repositório: `CHAVE=... SING_CHAVE_SENHA=...`).
@@ -10,7 +12,7 @@ Central de jogos com emuladores libretro, em Rust. Um código só para:
 
 | Pasta | O que é |
 |---|---|
-| `crates/sing` | central (`ui/`), player (`player/`), biblioteca, capas, rede, conquistas, perfis, atualização; `plat/` = desktop, android, kms |
+| `crates/sing` | central (`ui/`), player (`player/`), biblioteca, capas, rede, conquistas, perfis, atualização, emuladores externos; `plat/` = desktop, android, kms |
 | `crates/sing-libretro` | hospedeiro libretro |
 | `crates/sing-gfx` | desenho (lotes, recortes diagonais, texto) |
 | `crates/sing-cheevos` | rcheevos (RetroAchievements) vendorizado |

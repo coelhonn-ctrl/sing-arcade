@@ -304,27 +304,46 @@ impl Plat {
         drop(env);
         self.call("instalarApk", "(Landroid/app/Activity;Ljava/lang/String;)V", &[self.act(), JValue::Object(&s)]);
     }
+    /// Lista de textos Java (String[]) para passar à Ponte.
+    fn jarray<'a>(env: &mut JNIEnv<'a>, v: &[String]) -> Option<JObjectArray<'a>> {
+        let arr = env.new_object_array(v.len() as i32, "java/lang/String", JObject::null()).ok()?;
+        for (i, x) in v.iter().enumerate() {
+            let s = env.new_string(x).ok()?;
+            let _ = env.set_object_array_element(&arr, i as i32, &s);
+            let _ = env.delete_local_ref(s);
+        }
+        Some(arr)
+    }
+    /// Quais destes pacotes (emuladores externos) estão instalados.
+    pub fn pacotes_instalados(&mut self, nomes: &[String]) -> Vec<String> {
+        let mut env = self.env();
+        let Some(arr) = Self::jarray(&mut env, nomes) else { return Vec::new() };
+        drop(env);
+        self.call_string("pacotesInstalados", "(Landroid/app/Activity;[Ljava/lang/String;)Ljava/lang/String;", &[self.act(), JValue::Object(&arr)])
+            .map(|t| t.lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+    }
+    /// Abre o jogo no app do emulador externo. A central continua aberta por trás.
+    pub fn abrir_emulador(&mut self, p: &crate::externos::PedidoAndroid) -> bool {
+        let mut env = self.env();
+        let (Ok(a), Ok(b), Ok(c), Ok(d)) = (env.new_string(&p.pacote), env.new_string(&p.atividade), env.new_string(&p.acao), env.new_string(&p.dado)) else { return false };
+        let Some(ex) = Self::jarray(&mut env, &p.extras) else { return false };
+        drop(env);
+        self.call("abrirEmulador", "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)Z",
+            &[self.act(), JValue::Object(&a), JValue::Object(&b), JValue::Object(&c), JValue::Object(&d), JValue::Object(&ex)])
+            .and_then(|v| v.z().ok()).unwrap_or(false)
+    }
+    /// Nome do pacote de um APK baixado (o do emulador pode mudar entre versões).
+    pub fn pacote_do_apk(&mut self, apk: &str) -> Option<String> {
+        let env = self.env();
+        let s = env.new_string(apk).ok()?;
+        drop(env);
+        self.call_string("pacoteDoApk", "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;", &[self.act(), JValue::Object(&s)]).filter(|s| !s.is_empty())
+    }
     pub fn open_url(&self, url: &str) {
         let mut env = self.env();
         let Ok(s) = env.new_string(url) else { return };
         drop(env);
         self.call("abrirLink", "(Landroid/app/Activity;Ljava/lang/String;)V", &[self.act(), JValue::Object(&s)]);
-    }
-    /// Abre um app de jogo instalado no celular (pelo pacote).
-    pub fn abrir_nativo(&mut self, pacote: &str) {
-        let mut env = self.env();
-        let Ok(s) = env.new_string(pacote) else { return };
-        drop(env);
-        self.call("abrirApp", "(Landroid/app/Activity;Ljava/lang/String;)V", &[self.act(), JValue::Object(&s)]);
-    }
-    /// Apps de jogo instalados (categoria Jogo no Android). O ícone de cada um vira a capa em `capas`, uma vez só.
-    pub fn jogos_instalados(&mut self, capas: &std::path::Path) -> Vec<crate::instalados::Achado> {
-        let _ = std::fs::create_dir_all(capas);
-        let mut env = self.env();
-        let Ok(s) = env.new_string(capas.to_string_lossy()) else { return Vec::new() };
-        drop(env);
-        let t = self.call_string("jogosInstalados", "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;", &[self.act(), JValue::Object(&s)]).unwrap_or_default();
-        crate::instalados::apps_android(&t)
     }
     pub fn device_info(&self) -> crate::device::RawDevice {
         let man = prop("ro.product.manufacturer");

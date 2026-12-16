@@ -22,12 +22,36 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
-    <!-- Android 11+: ver os apps da tela inicial para achar os jogos instalados no celular -->
+    <!-- emuladores externos (PS3, PS4, Switch…): ver quais estão instalados e abrir o jogo neles -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <package android:name="aenu.aps3e" />
+        <package android:name="aenu.aps3e.premium" />
+        <package android:name="com.armsx2" />
+        <package android:name="com.armsx2.nightly" />
+        <package android:name="com.armsx3" />
+        <package android:name="com.bachatas4.android" />
+        <package android:name="com.bachatas4.android.github" />
+        <package android:name="com.rfandango.haku_x" />
+        <package android:name="come.nanodata.armsx2" />
+        <package android:name="dev.eden.eden_emulator" />
+        <package android:name="dev.legacy.eden_emulator" />
+        <package android:name="dev.suyu.suyu_emu" />
+        <package android:name="info.cemu.Cemu" />
+        <package android:name="info.cemu.cemu" />
+        <package android:name="io.github.lime3ds.android" />
+        <package android:name="org.azahar_emu.azahar" />
+        <package android:name="org.citron.citron_emu" />
+        <package android:name="org.citron.emu" />
+        <package android:name="org.sudachi.sudachi_emu" />
+        <package android:name="org.torzu.torzu_emu" />
+        <package android:name="org.vita3k.emulator" />
+        <package android:name="org.yuzu.yuzu_emu" />
+        <package android:name="xendroid.compose" />
+        <package android:name="xyz.aethersx2.android" />
     </queries>
 
     <application

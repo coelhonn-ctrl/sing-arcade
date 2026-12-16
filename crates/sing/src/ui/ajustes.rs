@@ -55,7 +55,7 @@ impl Central {
         self.srow(RowKind::Action, 100 + s, SYSTEMS[s].name, &v, help);
     }
 
-    fn srow(&mut self, kind: RowKind, id: usize, label: &str, value: &str, help: &str) {
+    pub(super) fn srow(&mut self, kind: RowKind, id: usize, label: &str, value: &str, help: &str) {
         self.srows.push(SRow { kind, id, label: label.into(), value: value.into(), help: help.into() });
     }
 
@@ -79,9 +79,6 @@ impl Central {
         self.srow(RowKind::Action, 1, "Pasta de ROMs", &set.rom_dir, "Um console por pasta: snes, nes, gba, gb, gbc, md, ps1, n64, psp, nds, dc, arcade…");
         let v = format!("{} jogos", self.order_all.len());
         self.srow(RowKind::Action, 2, if self.scanning { "Procurando jogos…" } else { "Procurar jogos agora" }, &v, "Lê a pasta de novo. Também acontece sozinho toda vez que a central abre.");
-        let help = if cfg!(target_os = "android") { "Além da pasta de ROMs: Download, Documents, Emulation/roms, RetroArch/roms e cartão SD, e os jogos instalados no celular (abrem direto daqui)." }
-            else { "Além da pasta de ROMs: Downloads, Documentos, Emulation/roms, RetroArch/roms e discos externos, e os jogos instalados pela Steam, GOG e Epic (abrem pela loja)." };
-        self.srow(RowKind::Toggle, 6, "Procurar no aparelho todo", ligado(set.procurar_aparelho), help);
         let st = self.net.st.status.lock().unwrap().clone();
         let busy = self.net.st.busy.load(Ordering::Acquire);
         let v = if busy && self.net.st.core_state.load(Ordering::Acquire) != 1 {
@@ -103,11 +100,13 @@ impl Central {
         let v = if dl_on && self.net.st.busy.load(Ordering::Acquire) { self.net.st.status.lock().unwrap().clone() } else if missing == 0 { "todos instalados".into() } else { format!("faltam {missing}") };
         self.srow(RowKind::Action, 5, "Baixar todos os núcleos", &v, "Baixa de uma vez os emuladores que não vieram no app (precisa de internet; alguns são grandes).");
         for (s, sd) in SYSTEMS.iter().enumerate() {
-            if crate::systems::is_native(s) { continue; }
             let cdef = self.lib.core_for(s);
             let id = cdef.plat_id();
             if id == PORT_CORE { self.portmaster_row(s); continue; }
-            let nopt = sd.cores.len();
+            // PS3, Switch… não existem no Sing OS
+            if !cdef.disponivel() { continue; }
+            if let Some(e) = crate::externos::por_id(id) { self.linha_externo(s, e, dl_on && dl_id == id); continue; }
+            let nopt = sd.cores.iter().filter(|c| c.disponivel()).count();
             let cp = self.core_installed(id);
             let st = if dl_on && dl_id == id { "baixando…" } else if let Some(p) = &cp { if self.core_embedded(p) { "embutido" } else { "instalado" } } else if self.touch_ui { "toque para baixar" } else { "clique para baixar" };
             let v = format!("{} · {st}", cdef.label);
@@ -203,9 +202,17 @@ impl Central {
     }
 
     pub(super) fn settings_change(&mut self, p: &mut Plat, id: usize, dir: i32) {
+        // "usar um já instalado" (PC) / "site oficial" (celular) do emulador externo do console
+        if (400..400 + SYSTEMS.len()).contains(&id) {
+            if let Some(e) = crate::externos::por_id(self.core_id(id - 400)) {
+                if cfg!(target_os = "android") { p.open_url(e.site); } else { self.apontar_externo(p, e); }
+            }
+            return;
+        }
         if (100..100 + SYSTEMS.len()).contains(&id) {
             let s = id - 100;
-            let cores = SYSTEMS[s].cores;
+            // só os que existem aqui (no celular não aparece RPCS3; no PC não aparece ARMSX2)
+            let cores: Vec<&crate::systems::CoreDef> = SYSTEMS[s].cores.iter().filter(|c| c.disponivel()).collect();
             let cur_id = self.lib.core_for(s).id;
             let cur = cores.iter().position(|c| c.id == cur_id).unwrap_or(0);
             if cores.len() > 1 && dir != 0 {
@@ -222,6 +229,8 @@ impl Central {
                 #[cfg(feature = "kms")]
                 if portmaster_sistema().is_some() { p.launch_port(crate::library::PORTMASTER); return; }
                 self.show_toast(if cfg!(feature = "kms") { "Este Sing OS veio sem o PortMaster" } else { "PortMaster só roda no Sing OS (R36S)" }, 3.0);
+            } else if dir == 0 && crate::externos::e_externo(self.core_id(s)) {
+                self.acao_externo(p, s);
             } else if dir == 0 {
                 let id = self.core_id(s);
                 if self.core_installed(id).is_none() { self.net.core(id); self.show_toast("Baixando o núcleo…", 2.5); }
@@ -238,7 +247,6 @@ impl Central {
                 20 => { s.touch_opacity += step * 10; if s.touch_opacity > 100 { s.touch_opacity = if dir != 0 { 100 } else { 30 }; } s.touch_opacity = s.touch_opacity.max(30); }
                 21 => { s.touch_size += step * 10; if s.touch_size > 160 { s.touch_size = if dir != 0 { 160 } else { 70 }; } s.touch_size = s.touch_size.max(70); }
                 22 => s.vibrate = !s.vibrate,
-                6 => s.procurar_aparelho = !s.procurar_aparelho,
                 30 => s.autosave = !s.autosave,
                 31 => s.smooth = !s.smooth,
                 32 => s.show_fps = !s.show_fps,
@@ -246,14 +254,10 @@ impl Central {
                 _ => changed = false,
             }
         }
-        if changed {
-            self.lib.save_settings();
-            if id == 6 { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
-            return;
-        }
+        if changed { self.lib.save_settings(); return; }
         match id {
             1 => p.pick_folder(),
-            2 => { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
+            2 => { self.lib.scan_async(); self.show_toast("Procurando jogos…", 2.0); }
             3 => { self.net.covers_now(); self.show_toast("Procurando capas…", 2.5); }
             4 => { let d = self.rom_dir.clone(); let _ = std::fs::create_dir_all(&d); p.open_url(&d); }
             40 => { p.ask_login(); }

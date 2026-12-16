@@ -2,35 +2,14 @@
 use super::*;
 
 impl Central {
-    /// Jogo instalado no aparelho: a loja (Steam, Epic), o executável (GOG) ou o Android abrem.
-    /// O tempo jogado não dá para medir de fora; conta a sessão e "jogado agora" para os recentes.
-    fn launch_native(&mut self, p: &mut Plat, g: &Game) {
-        if g.abrir.is_empty() { self.show_toast("Este jogo não está mais instalado", 2.5); return; }
-        p.abrir_nativo(&g.abrir);
-        {
-            let mut d = self.lib.data.lock().unwrap();
-            if let Some(x) = d.games.iter_mut().find(|x| x.path == g.path) { x.sessions += 1; x.last_played = library::now(); }
-        }
-        self.lib.bump();
-        self.lib.save();
-        self.show_toast(&format!("Abrindo {}…", g.title), 2.5);
-    }
-
-    /// Procura jogos de novo. No celular, pega antes a lista de apps de jogo instalados (só a central fala com o Android).
-    pub(super) fn procurar_jogos(&mut self, p: &mut Plat) {
-        let apps = if self.lib.settings().procurar_aparelho { p.jogos_instalados(&self.data.join("capas").join("android")) } else { Vec::new() };
-        *self.lib.apps.lock().unwrap() = apps;
-        self.lib.scan_async();
-    }
-
     pub(super) fn launch(&mut self, p: &mut Plat, gi: usize) {
         let Some(g) = self.g(gi).cloned() else { return };
         // port (PortMaster): quem roda é o sistema, com a central fora da memória
         #[cfg(feature = "kms")]
         if SYSTEMS[g.sys].id == "ports" { p.launch_port(&g.path); return; }
-        if crate::systems::is_native(g.sys) { self.launch_native(p, &g); return; }
         let cdef = self.lib.core_for(g.sys);
         let core = cdef.plat_id();
+        if let Some(e) = crate::externos::por_id(core) { self.abrir_externo(p, gi, e, core); return; }
         let Some(cpath) = self.core_installed(core) else {
             self.dlg_core = true;
             self.dlg_game = gi;

@@ -53,6 +53,8 @@ pub struct NetState {
     pub upd_msg: Mutex<String>,
     pub upd_file: Mutex<Option<PathBuf>>,
     pub upd_offer: Mutex<Option<crate::update::Oferta>>,
+    /// emulador externo recém-baixado: pasta (PC) ou APK (Android, a central abre o instalador)
+    pub ext_pronto: Mutex<Option<PathBuf>>,
     cancel: AtomicBool,
 }
 
@@ -68,7 +70,7 @@ pub struct NetCtx { pub data: PathBuf, pub bundled: PathBuf, pub user: PathBuf, 
 /// Caminho do núcleo instalado (o baixado tem prioridade: serve de atualização).
 /// Núcleos que o buildbot não publica para esta plataforma (não adianta oferecer download).
 pub fn core_available(id: &str) -> bool {
-    if cfg!(target_os = "android") { id != "kronos" } else if cfg!(windows) { id != "yabasanshiro" } else { true }
+    if cfg!(target_os = "android") { !matches!(id, "kronos" | "azahar") } else if cfg!(windows) { id != "yabasanshiro" } else { true }
 }
 
 pub fn core_path(data: &Path, bundled: &Path, id: &str) -> Option<PathBuf> {
@@ -148,6 +150,44 @@ fn install_core(a: &ureq::Agent, ctx: &NetCtx, st: &NetState, id: &str) -> bool 
     })().is_some();
     let _ = std::fs::remove_file(zip);
     ok
+}
+
+fn sha256_arquivo(p: &Path) -> Option<String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).ok()?;
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        match f.read(&mut buf) { Ok(0) => break, Ok(n) => h.update(&buf[..n]), Err(_) => return None }
+    }
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Emulador externo: acha o arquivo certo no Release oficial, baixa (conferindo o sha256 quando
+/// o servidor informa) e põe no lugar. No Android devolve o APK, que a central entrega ao instalador.
+fn install_externo(a: &ureq::Agent, ctx: &NetCtx, st: &NetState, e: &crate::externos::Externo) -> Result<PathBuf, String> {
+    let pk = e.pacote().ok_or_else(|| format!("o {} não tem download automático aqui", e.nome))?;
+    let js = fetch_text(a, &crate::externos::url_releases(pk), 4 << 20).ok_or("sem resposta do servidor do emulador")?;
+    let js: serde_json::Value = serde_json::from_str(&js).map_err(|_| "resposta estranha do servidor do emulador".to_string())?;
+    let arq = crate::externos::escolher(pk, &js).ok_or_else(|| format!("o Release do {} não tem arquivo para este aparelho", e.nome))?;
+    let dir = ctx.data.join("emuladores");
+    let _ = std::fs::create_dir_all(&dir);
+    let tmp = dir.join(format!("{}.baixando", e.id));
+    st.progress.store(0, Ordering::Relaxed);
+    if !download(a, &arq.url, &tmp, Some(st)) { return Err("o download falhou".into()); }
+    if let Some(sha) = &arq.sha256 {
+        let ok = sha256_arquivo(&tmp).is_some_and(|h| h == *sha);
+        if !ok { let _ = std::fs::remove_file(&tmp); return Err("o arquivo baixado não confere (sha256)".into()); }
+    }
+    if arq.tam > 0 && std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0) != arq.tam {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("download incompleto".into());
+    }
+    *st.status.lock().unwrap() = format!("Instalando o {}", e.nome);
+    let r = crate::externos::preparar(&ctx.data, e, &tmp, &arq.nome);
+    let _ = std::fs::remove_file(&tmp);
+    r
 }
 
 // ---------- capas ----------
@@ -303,25 +343,11 @@ fn fetch_png(a: &ureq::Agent, st: &NetState, s: &SystemDef, kind: &str, name: &s
     good
 }
 
-/// Capa vertical de um jogo da Steam que a própria Steam ainda não guardou no PC (vem da loja).
-fn steam_cover(a: &ureq::Agent, st: &NetState, data: &Path, g: &Game) -> bool {
-    let p = cover_path(data, g, false);
-    if !g.base.bytes().all(|c| c.is_ascii_digit()) { return false; }
-    let tmp = p.with_extension("jpg.parte");
-    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-    let url = format!("https://shared.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg", g.base);
-    let ok = download(a, &url, &tmp, Some(st)) && std::fs::read(&tmp).is_ok_and(|d| crate::img::jpeg_to_png(&d, &p, 320, 480));
-    // sem marca de "não tem": sem internet ou com a loja fora do ar, a próxima busca tenta de novo
-    let _ = std::fs::remove_file(&tmp);
-    ok
-}
-
 fn covers_for(a: &ureq::Agent, ctx: &NetCtx, st: &NetState, sys: Option<usize>, force: bool) -> String {
     let (mut total, mut found, mut missing, mut offline) = (0, 0, 0, false);
     for (si, s) in SYSTEMS.iter().enumerate() {
         if sys.is_some_and(|x| x != si) { continue; }
-        // ports: a capa vem da pasta do próprio port; Steam: da loja; GOG, Epic e apps do celular: ícone/sem capa
-        if s.thumbs.is_empty() && s.id != "steam" { continue; }
+        if s.thumbs.is_empty() { continue; } // ports: a capa vem da pasta do próprio port
         let todo: Vec<Game> = {
             let d = ctx.lib.data.lock().unwrap();
             d.games.iter().filter(|g| g.sys == si && g.present).filter(|g| {
@@ -334,15 +360,6 @@ fn covers_for(a: &ureq::Agent, ctx: &NetCtx, st: &NetState, sys: Option<usize>, 
         };
         if todo.is_empty() { continue; }
         *st.status.lock().unwrap() = format!("Capas de {}", s.name);
-        if s.id == "steam" {
-            total += todo.len();
-            for g in &todo {
-                if st.cancel.load(Ordering::Relaxed) { break; }
-                if steam_cover(a, st, &ctx.data, g) { found += 1; } else { missing += 1; }
-                st.covers_version.fetch_add(1, Ordering::Release);
-            }
-            continue;
-        }
         let box_l = get_list(a, &ctx.data, s, "Named_Boxarts");
         let snap_l = if box_l.is_empty() { Vec::new() } else { get_list(a, &ctx.data, s, "Named_Snaps") };
         total += todo.len();
@@ -458,6 +475,20 @@ impl Net {
                         st2.core_state.store(2, Ordering::Release);
                         *st2.status.lock().unwrap() = if fails == 0 { format!("{n} núcleos instalados") } else { format!("{} de {n} núcleos instalados ({fails} falharam)", n - fails) };
                     }
+                    Job::Core(id) if crate::externos::e_externo(&id) => {
+                        *st2.core_id.lock().unwrap() = id.clone();
+                        st2.core_state.store(1, Ordering::Release);
+                        let r = match crate::externos::por_id(&id) {
+                            Some(e) => { *st2.status.lock().unwrap() = format!("Baixando o {}", e.nome); install_externo(&a, &ctx, &st2, e).map(|p| (e, p)) }
+                            None => Err("emulador desconhecido".into()),
+                        };
+                        let ok = r.is_ok();
+                        *st2.status.lock().unwrap() = match r {
+                            Ok((e, p)) => { *st2.ext_pronto.lock().unwrap() = Some(p); format!("{} pronto", e.nome) }
+                            Err(m) => format!("Não deu: {m}"),
+                        };
+                        st2.core_state.store(if ok { 2 } else { 3 }, Ordering::Release);
+                    }
                     Job::Core(id) => {
                         *st2.core_id.lock().unwrap() = id.clone();
                         st2.core_state.store(1, Ordering::Release);
@@ -514,18 +545,6 @@ impl Net {
     pub fn cancel(&self) { self.st.cancel.store(true, Ordering::Relaxed); }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn chaves() {
-        assert_eq!(title_key("Legend of Zelda, The - A Link to the Past (USA)"), title_key("The Legend of Zelda: A Link to the Past"));
-        let a = words("God of War Chains of Olympus");
-        let b = words("God of War - Chains of Olympus (USA)");
-        assert!(word_sim(&a, &b) >= 0.8);
-    }
-}
-
 /// Sincroniza as conquistas; devolve um aviso curto (vazio quando não há nada a contar).
 fn cheevos_sync(ctx: &NetCtx, st: &NetState, pd: &Path) -> String {
     st.ach_busy.store(true, Ordering::Release);
@@ -550,3 +569,15 @@ fn kms_tem_rede() -> bool {
 }
 
 fn pl(n: u32) -> &'static str { if n == 1 { "" } else { "s" } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn chaves() {
+        assert_eq!(title_key("Legend of Zelda, The - A Link to the Past (USA)"), title_key("The Legend of Zelda: A Link to the Past"));
+        let a = words("God of War Chains of Olympus");
+        let b = words("God of War - Chains of Olympus (USA)");
+        assert!(word_sim(&a, &b) >= 0.8);
+    }
+}

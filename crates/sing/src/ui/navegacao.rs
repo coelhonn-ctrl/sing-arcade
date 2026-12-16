@@ -112,7 +112,7 @@ impl Central {
             }
             A::Access => p.request_storage_access(),
             A::Pick => p.pick_folder(),
-            A::Rescan => { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
+            A::Rescan => { self.lib.scan_async(); self.show_toast("Procurando jogos…", 2.0); }
             A::DlgCancel => { if self.dlg_all > 0 { self.dlg_all = 0; } self.dlg_core = false; self.net.cancel(); self.wake(0.3); }
             A::AllGo => {
                 let mut m = self.missing_cores();
@@ -121,6 +121,7 @@ impl Central {
                 self.dlg_all = 2; self.dlg_all_sel = 0; self.dlg_t = self.t; self.wake(0.5);
             }
             A::AllLater => { self.dlg_all = 0; self.wake(0.3); }
+            A::AvisoGo => self.aviso_aceito(p),
             A::UpdGo => {
                 self.dlg_all = 0;
                 self.upd_forced = true;
