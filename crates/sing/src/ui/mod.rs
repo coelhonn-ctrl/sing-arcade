@@ -257,7 +257,7 @@ impl Central {
         for sd in SYSTEMS.iter() {
             for c in sd.cores.iter() {
                 let id = c.plat_id();
-                if id.is_empty() || !net::core_available(id) || v.iter().any(|x| x == id) || self.core_installed(id).is_some() { continue; }
+                if id.is_empty() || id == PORT_CORE || !net::core_available(id) || v.iter().any(|x| x == id) || self.core_installed(id).is_some() { continue; }
                 v.push(id.into());
             }
         }
@@ -272,8 +272,8 @@ impl Central {
     }
 
     fn core_installed(&self, id: &str) -> Option<PathBuf> {
-        // ports não usam núcleo: quem roda é o script (bash do sistema)
-        if id == "port" { return Some(PathBuf::from("/usr/bin/bash")); }
+        // ports não usam núcleo: quem roda é o script; "instalado" = PortMaster no sistema (só Sing OS)
+        if id == PORT_CORE { return portmaster_sistema(); }
         net::core_path(&self.data, &self.bundled, id)
     }
 
@@ -333,4 +333,21 @@ impl Central {
         if self.zone_idx[Z_RECENT] >= self.recent.len() { self.zone_idx[Z_RECENT] = 0; }
         if self.zone_idx[Z_TOP] >= self.played.len() { self.zone_idx[Z_TOP] = 0; }
     }
+}
+
+/// Núcleo "port" do sistema Ports: não é libretro, quem roda é o PortMaster.
+const PORT_CORE: &str = "port";
+
+/// Script do PortMaster que vem no Sing OS (instala no cartão na primeira vez).
+fn portmaster_sistema() -> Option<PathBuf> {
+    #[cfg(feature = "kms")]
+    { let p = std::path::Path::new(crate::library::PORTMASTER); if p.is_file() { return Some(p.to_path_buf()); } }
+    None
+}
+
+/// Versão do PortMaster já instalada no cartão (roms/ports/PortMaster/version), se houver.
+fn portmaster_cartao() -> Option<String> {
+    let v = std::fs::read_to_string("/roms/ports/PortMaster/version").ok()?;
+    let v = v.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string();
+    if v.is_empty() { None } else { Some(v) }
 }
