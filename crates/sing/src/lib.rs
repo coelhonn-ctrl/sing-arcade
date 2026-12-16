@@ -4,6 +4,7 @@ pub mod audio;
 pub mod cheevos;
 pub mod covers;
 pub mod device;
+pub mod externos;
 pub mod fonts;
 pub mod img;
 pub mod instalados;

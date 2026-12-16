@@ -34,6 +34,11 @@ const fn c(id: &'static str, label: &'static str, embedded: bool, settings: &'st
     CoreDef { id, id_pc: None, label, embedded, settings }
 }
 
+/// Emulador externo (ver `externos.rs`): id `ext:<nome>`. Só aparece onde existe.
+const fn x(id: &'static str, label: &'static str) -> CoreDef {
+    CoreDef { id, id_pc: None, label, embedded: false, settings: "" }
+}
+
 pub static SYSTEMS: &[SystemDef] = &[
     SystemDef { id: "nes", name: "NES", maker: "Nintendo", gen: "8-BIT", year: 1983, accent: 0xFF3D5A, folders: "nes|famicom|fc|nintendo", exts: "nes|fds|unf|unif",
         thumbs: "Nintendo - Nintendo Entertainment System", bios: None, weight: 0, disc: false,
@@ -94,7 +99,7 @@ pub static SYSTEMS: &[SystemDef] = &[
         cores: &[c("dolphin", "Dolphin", false, "")] },
     SystemDef { id: "3ds", name: "Nintendo 3DS", maker: "Nintendo", gen: "PORTÁTIL", year: 2011, accent: 0xFF4F64, folders: "3ds|n3ds|nintendo3ds", exts: "3ds|cci|cxi|3dsx",
         thumbs: "Nintendo - Nintendo 3DS", bios: None, weight: 3, disc: false,
-        cores: &[c("citra", "Citra", false, "")] },
+        cores: &[c("citra", "Citra", false, ""), c("azahar", "Azahar (núcleo)", false, ""), x("ext:azahar", "Azahar")] },
     // ---- mais consoles e computadores (pedido: o máximo de emuladores que existir em libretro) ----
     SystemDef { id: "32x", name: "Sega 32X", maker: "Sega", gen: "32-BIT", year: 1994, accent: 0xFF6B3D, folders: "32x|sega32x", exts: "32x",
         thumbs: "Sega - 32X", bios: None, weight: 0, disc: false,
@@ -161,7 +166,7 @@ pub static SYSTEMS: &[SystemDef] = &[
         cores: &[c("potator", "Potator", false, "")] },
     SystemDef { id: "ps2", name: "PlayStation 2", maker: "Sony", gen: "128-BIT", year: 2000, accent: 0x5B7CFF, folders: "ps2|playstation2", exts: "iso|chd|cso|bin",
         thumbs: "Sony - PlayStation 2", bios: Some("BIOS do PS2 (scph*.bin) em bios/pcsx2/bios"), weight: 3, disc: false,
-        cores: &[c("pcsx2", "PCSX2", false, ""), c("play", "Play!", false, "")] },
+        cores: &[c("pcsx2", "PCSX2 (núcleo)", false, ""), x("ext:pcsx2", "PCSX2"), x("ext:armsx2", "ARMSX2"), x("ext:nethersx2", "NetherSX2 / AetherSX2"), c("play", "Play!", false, "")] },
     SystemDef { id: "wii", name: "Wii", maker: "Nintendo", gen: "128-BIT", year: 2006, accent: 0x9FE7FF, folders: "wii", exts: "iso|rvz|wbfs|ciso|gcz|wad",
         thumbs: "Nintendo - Wii", bios: None, weight: 3, disc: false,
         cores: &[c("dolphin", "Dolphin", false, "")] },
@@ -192,6 +197,28 @@ pub static SYSTEMS: &[SystemDef] = &[
     SystemDef { id: "scummvm", name: "ScummVM", maker: "Aventuras", gen: "COMPUTADOR", year: 1987, accent: 0x7FE07F, folders: "scummvm|scumm", exts: "scummvm",
         thumbs: "ScummVM", bios: None, weight: 0, disc: false,
         cores: &[c("scummvm", "ScummVM", false, "")] },
+    // ---- consoles modernos: só emuladores externos (sem núcleo libretro). Nunca no Sing OS. ----
+    SystemDef { id: "ps3", name: "PlayStation 3", maker: "Sony", gen: "HD", year: 2006, accent: 0x6E8BFF, folders: "ps3|playstation3", exts: "iso|ps3",
+        thumbs: "Sony - PlayStation 3", bios: Some("Firmware do PS3 (PS3UPDAT.PUP): instale pelo próprio emulador"), weight: 3, disc: false,
+        cores: &[x("ext:rpcs3", "RPCS3"), x("ext:armsx3", "ARMSX3"), x("ext:aps3e", "aPS3e")] },
+    SystemDef { id: "ps4", name: "PlayStation 4", maker: "Sony", gen: "HD", year: 2013, accent: 0x3D7BFF, folders: "ps4|playstation4", exts: "ps4",
+        thumbs: "Sony - PlayStation 4", bios: Some("Jogo instalado em pasta (com eboot.bin) ou arquivo .ps4 com o código do jogo"), weight: 3, disc: false,
+        cores: &[x("ext:shadps4", "shadPS4"), x("ext:bachatas4", "Bachata S4")] },
+    SystemDef { id: "switch", name: "Nintendo Switch", maker: "Nintendo", gen: "HÍBRIDO", year: 2017, accent: 0xFF4D5E, folders: "switch|nintendoswitch|ns", exts: "nsp|xci|nca|nro|nso",
+        thumbs: "", bios: Some("prod.keys e firmware do seu Switch: instale pelo próprio emulador"), weight: 3, disc: false,
+        cores: &[x("ext:eden", "Eden"), x("ext:citron", "Citron Neo"), x("ext:ryubing", "Ryubing (Ryujinx)"), x("ext:yuzu", "yuzu / Sudachi / Suyu / Torzu")] },
+    SystemDef { id: "xbox", name: "Xbox", maker: "Microsoft", gen: "128-BIT", year: 2001, accent: 0x52D05A, folders: "xbox|xboxclassic", exts: "iso|xiso",
+        thumbs: "Microsoft - Xbox", bios: Some("BIOS, MCPX e HDD do Xbox: configure no xemu"), weight: 3, disc: false,
+        cores: &[x("ext:xemu", "xemu"), x("ext:hakux", "hakuX")] },
+    SystemDef { id: "x360", name: "Xbox 360", maker: "Microsoft", gen: "HD", year: 2005, accent: 0x7BE35C, folders: "xbox360|x360", exts: "iso|xex|zar",
+        thumbs: "Microsoft - Xbox 360", bios: None, weight: 3, disc: false,
+        cores: &[x("ext:xenia", "Xenia Canary"), x("ext:xendroid", "XenDroid")] },
+    SystemDef { id: "vita", name: "PS Vita", maker: "Sony", gen: "PORTÁTIL", year: 2011, accent: 0x5AC8FF, folders: "psvita|vita", exts: "psvita",
+        thumbs: "Sony - PlayStation Vita", bios: Some("Firmware do Vita e jogos instalados pelo Vita3K; o .psvita guarda o código do jogo"), weight: 3, disc: false,
+        cores: &[x("ext:vita3k", "Vita3K")] },
+    SystemDef { id: "wiiu", name: "Wii U", maker: "Nintendo", gen: "HD", year: 2012, accent: 0x3FC5FF, folders: "wiiu|wii-u", exts: "wua|wud|wux|rpx|wuhb",
+        thumbs: "Nintendo - Wii U", bios: Some("keys.txt do seu Wii U na pasta do Cemu"), weight: 3, disc: false,
+        cores: &[x("ext:cemu", "Cemu")] },
     // Ports (PortMaster): jogos de PC recompilados para o portátil. Só no Sing OS (feature kms);
     // cada um é um script .sh em roms/ports que o sing-init roda com a central fora da memória.
     // roms/tools (menu Tools do ArkOS/dArkOS, onde lojas como a R36S Store instalam apps) entra junto.
@@ -219,7 +246,18 @@ pub fn is_native(sys: usize) -> bool { SYSTEMS.get(sys).is_some_and(|s| s.cores.
 /// Índice do sistema "Ports".
 pub fn ports_index() -> usize { SYSTEMS.iter().position(|s| s.id == "ports").unwrap_or(0) }
 
+/// Console que só roda com emulador externo (PS3, PS4, Switch…): não existe no Sing OS.
+pub fn so_externo(s: &SystemDef) -> bool { s.cores.iter().all(|c| crate::externos::e_externo(c.id)) }
+
 impl CoreDef {
+    /// Existe nesta plataforma (núcleo do buildbot daqui, ou emulador externo que roda aqui).
+    pub fn disponivel(&self) -> bool {
+        match crate::externos::por_id(self.id) {
+            Some(e) => e.disponivel(),
+            None => !crate::externos::e_externo(self.id) && crate::net::core_available(self.plat_id()),
+        }
+    }
+
     /// Nome do núcleo nesta plataforma.
     pub fn plat_id(&self) -> &'static str {
         if cfg!(target_os = "android") { self.id } else { self.id_pc.unwrap_or(self.id) }

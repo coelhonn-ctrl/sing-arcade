@@ -75,6 +75,7 @@ impl Central {
                     let act = match (self.dlg_all, self.dlg_all_sel, running) {
                         (3, 0, _) => A::UpdGo, (3, _, _) => A::AllLater,
                         (1, 0, _) => A::AllGo, (1, _, _) => A::AllLater,
+                        (4, 0, _) => A::AvisoGo, (4, _, _) => A::AllLater,
                         (_, 1, true) => A::DlgCancel, _ => A::AllLater,
                     };
                     self.do_action(p, act, 0);

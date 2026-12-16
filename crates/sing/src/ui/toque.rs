@@ -5,7 +5,7 @@ impl Central {
     fn tap(&mut self, p: &mut Plat, x: f32, y: f32) {
         let inside = |h: &Hit| x >= h.x && y >= h.y && x < h.x + h.w && y < h.y + h.h;
         if self.dlg_core || self.dlg_all > 0 {
-            if let Some(h) = self.hits.iter().rev().find(|h| matches!(h.act, A::DlgCancel | A::AllGo | A::AllLater | A::UpdGo) && inside(h)).copied() { self.do_action(p, h.act, 0); }
+            if let Some(h) = self.hits.iter().rev().find(|h| matches!(h.act, A::DlgCancel | A::AllGo | A::AllLater | A::UpdGo | A::AvisoGo) && inside(h)).copied() { self.do_action(p, h.act, 0); }
             else if self.dlg_all == 3 {
                 // toque fora dos botões: rola o que mudou (volta ao começo no fim)
                 let n = self.net.st.upd_offer.lock().unwrap().as_ref().map(|o| o.novidades.len()).unwrap_or(0);

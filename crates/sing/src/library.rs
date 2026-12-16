@@ -66,7 +66,11 @@ pub fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNI
 fn fill_game(path: &str, sys: usize) -> Game {
     let file = Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let base = match file.rfind('.') { Some(i) if i > 0 => file[..i].to_string(), _ => file.clone() };
-    let (title, region) = systems::make_title(&base);
+    let (mut title, region) = systems::make_title(&base);
+    // jogo em pasta (PS3, PS4): o nome de verdade está no PARAM.SFO
+    if matches!(SYSTEMS[sys].id, "ps3" | "ps4") {
+        if let Some(t) = crate::externos::sfo_da_pasta(Path::new(path)).and_then(|f| crate::externos::titulo_sfo(&f)) { title = t; }
+    }
     Game { path: path.into(), base, title, region, sys, added: 0, last_played: 0, seconds: 0, sessions: 0, present: true, order: 0, abrir: String::new() }
 }
 
@@ -314,14 +318,15 @@ impl Library {
         let d = self.data.lock().unwrap();
         let s = &SYSTEMS[sys];
         if let Some((_, id)) = d.set.core_choice.iter().find(|(k, _)| k == s.id) {
-            if let Some(c) = s.cores.iter().find(|c| c.id == id || c.plat_id() == id) { return c; }
+            if let Some(c) = s.cores.iter().find(|c| (c.id == id || c.plat_id() == id) && c.disponivel()) { return c; }
         }
         // portátil (R36S e parecidos): núcleos leves primeiro, escolhidos para um Cortex-A35
         #[cfg(feature = "kms")]
         for id in systems::handheld_pref(s.id) {
             if let Some(c) = s.cores.iter().find(|c| c.id == *id) { return c; }
         }
-        &s.cores[0]
+        // o primeiro que existe aqui (PS3 no celular: ARMSX3; no PC: RPCS3)
+        s.cores.iter().find(|c| c.disponivel()).unwrap_or(&s.cores[0])
     }
 }
 
@@ -408,12 +413,23 @@ fn scan_dir(out: &mut Vec<Game>, dir: &Path, forced: Option<usize>, depth: u32) 
         let Ok(ft) = e.file_type() else { continue };
         let is_dir = if ft.is_symlink() { full.is_dir() } else { ft.is_dir() };
         if is_dir {
+            // jogo do PS3/PS4 em pasta: a pasta inteira é um jogo
+            if let Some(f) = forced.filter(|&f| matches!(SYSTEMS[f].id, "ps3" | "ps4")) {
+                if crate::externos::sfo_da_pasta(&full).is_some() {
+                    let mut g = fill_game(&full.to_string_lossy(), f);
+                    g.added = std::fs::metadata(&full).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+                    out.push(g);
+                    continue;
+                }
+            }
             if depth >= 3 { continue; }
             // pastas dentro de ports/ são os arquivos de cada port (só os .sh da raiz são jogos)
             if forced.is_some_and(|f| SYSTEMS[f].id == "ports") { continue; }
             let s = forced.or_else(|| systems::for_folder(&name));
             // pasta "steam", "android"…: jogos instalados não são ROMs, vêm das lojas
             if s.is_some_and(systems::is_native) { continue; }
+            // Sing OS: consoles que só rodam com emulador externo (PS3, Switch…) não existem lá
+            if cfg!(feature = "kms") && s.is_some_and(|i| systems::so_externo(&SYSTEMS[i])) { continue; }
             if s.is_some() || depth == 0 { scan_dir(out, &full, s, depth + 1); }
             continue;
         }
@@ -423,14 +439,15 @@ fn scan_dir(out: &mut Vec<Game>, dir: &Path, forced: Option<usize>, depth: u32) 
                 let sd = &SYSTEMS[f];
                 let mut s = None;
                 if ext == "zip" || ext == "7z" {
-                    if !matches!(sd.id, "psp" | "gc" | "3ds" | "dc" | "saturn" | "ps2" | "wii" | "3do" | "pcfx" | "neocd" | "segacd" | "pcecd" | "scummvm") { s = Some(f); }
+                    if !matches!(sd.id, "psp" | "gc" | "3ds" | "dc" | "saturn" | "ps2" | "wii" | "3do" | "pcfx" | "neocd" | "segacd" | "pcecd" | "scummvm"
+                        | "ps3" | "ps4" | "switch" | "xbox" | "x360" | "vita" | "wiiu") { s = Some(f); }
                 } else if sd.id != "arcade" && systems::has_ext(sd, &ext) && !skip_file(sd, &ext) {
                     s = Some(f);
                 }
                 if s.is_some() && has_m3u && sd.disc && ext != "m3u" { s = None; }
                 s
             }
-            None => systems::for_loose_ext(&ext),
+            None => systems::for_loose_ext(&ext).filter(|&i| !(cfg!(feature = "kms") && systems::so_externo(&SYSTEMS[i]))),
         };
         let Some(s) = s else { continue };
         // ports só existem no Sing OS, e só os .sh da pasta ports

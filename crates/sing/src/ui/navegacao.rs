@@ -121,6 +121,7 @@ impl Central {
                 self.dlg_all = 2; self.dlg_all_sel = 0; self.dlg_t = self.t; self.wake(0.5);
             }
             A::AllLater => { self.dlg_all = 0; self.wake(0.3); }
+            A::AvisoGo => self.aviso_aceito(p),
             A::UpdGo => {
                 self.dlg_all = 0;
                 self.upd_forced = true;

@@ -102,7 +102,11 @@ impl Central {
             sx += tw.max(g.text_w(F_MONO, 9.5 * u, lb[i], 2.2 * u)) + 30.0 * u;
             if sx > right_col - 40.0 * u { break; }
         }
-        if let Some(b) = sd.bios { g.text_fit(F_TEXT, 10.5 * u, x, sy + 40.0 * u, right_col - x, YELLOW, a * k, b, 0.0); }
+        let mut ly = sy + 40.0 * u;
+        if let Some(b) = sd.bios { g.text_fit(F_TEXT, 10.5 * u, x, ly, right_col - x, YELLOW, a * k, b, 0.0); ly += 16.0 * u; }
+        if cfg!(target_os = "android") {
+            if let Some(av) = crate::externos::aviso_celular(sd.id) { g.text_fit(F_TEXT, 10.5 * u, x, ly, right_col - x, RED, a * k, &format!("Não recomendado no celular: {av}"), 0.0); }
+        }
         let pf = self.pad_mode && self.panel_btn == 1;
         self.btn_primary(g, right_col + 20.0 * u, ty - 26.0 * u, 118.0 * u, 40.0 * u, "Jogar", pf, A::Play, gi, a);
         self.btn_outline(g, right_col + 148.0 * u, ty - 26.0 * u, 122.0 * u, 40.0 * u, "Catálogo", false, A::Catalog, 0, a);

@@ -31,6 +31,7 @@ impl Central {
         if crate::systems::is_native(g.sys) { self.launch_native(p, &g); return; }
         let cdef = self.lib.core_for(g.sys);
         let core = cdef.plat_id();
+        if let Some(e) = crate::externos::por_id(core) { self.abrir_externo(p, gi, e, core); return; }
         let Some(cpath) = self.core_installed(core) else {
             self.dlg_core = true;
             self.dlg_game = gi;

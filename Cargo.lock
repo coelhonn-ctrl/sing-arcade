@@ -1114,6 +1114,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+
+[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1923,6 +1929,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sevenz-rust2"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab5b2612d7dfdab380507d98c3264f332cd4a4a125de4d853f258c455acdbd0"
+dependencies = [
+ "crc32fast",
+ "js-sys",
+ "lzma-rust2",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1968,7 +1986,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sing"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "android-activity",
  "aws-lc-rs",
@@ -1989,6 +2007,7 @@ dependencies = [
  "png",
  "raw-window-handle",
  "serde_json",
+ "sevenz-rust2",
  "sha2",
  "sing-cheevos",
  "sing-gfx",
@@ -2007,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "sing-gfx"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "ab_glyph",
  "glow",
@@ -2015,14 +2034,14 @@ dependencies = [
 
 [[package]]
 name = "sing-init"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sing-libretro"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "cc",
  "libloading",

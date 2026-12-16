@@ -55,7 +55,7 @@ impl Central {
         self.srow(RowKind::Action, 100 + s, SYSTEMS[s].name, &v, help);
     }
 
-    fn srow(&mut self, kind: RowKind, id: usize, label: &str, value: &str, help: &str) {
+    pub(super) fn srow(&mut self, kind: RowKind, id: usize, label: &str, value: &str, help: &str) {
         self.srows.push(SRow { kind, id, label: label.into(), value: value.into(), help: help.into() });
     }
 
@@ -107,7 +107,10 @@ impl Central {
             let cdef = self.lib.core_for(s);
             let id = cdef.plat_id();
             if id == PORT_CORE { self.portmaster_row(s); continue; }
-            let nopt = sd.cores.len();
+            // PS3, Switch… não existem no Sing OS
+            if !cdef.disponivel() { continue; }
+            if let Some(e) = crate::externos::por_id(id) { self.linha_externo(s, e, dl_on && dl_id == id); continue; }
+            let nopt = sd.cores.iter().filter(|c| c.disponivel()).count();
             let cp = self.core_installed(id);
             let st = if dl_on && dl_id == id { "baixando…" } else if let Some(p) = &cp { if self.core_embedded(p) { "embutido" } else { "instalado" } } else if self.touch_ui { "toque para baixar" } else { "clique para baixar" };
             let v = format!("{} · {st}", cdef.label);
@@ -203,9 +206,17 @@ impl Central {
     }
 
     pub(super) fn settings_change(&mut self, p: &mut Plat, id: usize, dir: i32) {
+        // "usar um já instalado" (PC) / "site oficial" (celular) do emulador externo do console
+        if (400..400 + SYSTEMS.len()).contains(&id) {
+            if let Some(e) = crate::externos::por_id(self.core_id(id - 400)) {
+                if cfg!(target_os = "android") { p.open_url(e.site); } else { self.apontar_externo(p, e); }
+            }
+            return;
+        }
         if (100..100 + SYSTEMS.len()).contains(&id) {
             let s = id - 100;
-            let cores = SYSTEMS[s].cores;
+            // só os que existem aqui (no celular não aparece RPCS3; no PC não aparece ARMSX2)
+            let cores: Vec<&crate::systems::CoreDef> = SYSTEMS[s].cores.iter().filter(|c| c.disponivel()).collect();
             let cur_id = self.lib.core_for(s).id;
             let cur = cores.iter().position(|c| c.id == cur_id).unwrap_or(0);
             if cores.len() > 1 && dir != 0 {
@@ -222,6 +233,8 @@ impl Central {
                 #[cfg(feature = "kms")]
                 if portmaster_sistema().is_some() { p.launch_port(crate::library::PORTMASTER); return; }
                 self.show_toast(if cfg!(feature = "kms") { "Este Sing OS veio sem o PortMaster" } else { "PortMaster só roda no Sing OS (R36S)" }, 3.0);
+            } else if dir == 0 && crate::externos::e_externo(self.core_id(s)) {
+                self.acao_externo(p, s);
             } else if dir == 0 {
                 let id = self.core_id(s);
                 if self.core_installed(id).is_none() { self.net.core(id); self.show_toast("Baixando o núcleo…", 2.5); }
