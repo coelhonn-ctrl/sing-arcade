@@ -343,11 +343,25 @@ fn fetch_png(a: &ureq::Agent, st: &NetState, s: &SystemDef, kind: &str, name: &s
     good
 }
 
+/// Capa vertical de um jogo da Steam que a própria Steam ainda não guardou no PC (vem da loja).
+fn steam_cover(a: &ureq::Agent, st: &NetState, data: &Path, g: &Game) -> bool {
+    let p = cover_path(data, g, false);
+    if !g.base.bytes().all(|c| c.is_ascii_digit()) { return false; }
+    let tmp = p.with_extension("jpg.parte");
+    if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
+    let url = format!("https://shared.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg", g.base);
+    let ok = download(a, &url, &tmp, Some(st)) && std::fs::read(&tmp).is_ok_and(|d| crate::img::jpeg_to_png(&d, &p, 320, 480));
+    // sem marca de "não tem": sem internet ou com a loja fora do ar, a próxima busca tenta de novo
+    let _ = std::fs::remove_file(&tmp);
+    ok
+}
+
 fn covers_for(a: &ureq::Agent, ctx: &NetCtx, st: &NetState, sys: Option<usize>, force: bool) -> String {
     let (mut total, mut found, mut missing, mut offline) = (0, 0, 0, false);
     for (si, s) in SYSTEMS.iter().enumerate() {
         if sys.is_some_and(|x| x != si) { continue; }
-        if s.thumbs.is_empty() { continue; } // ports: a capa vem da pasta do próprio port
+        // ports: a capa vem da pasta do próprio port; Steam: da loja; GOG, Epic e apps do celular: ícone/sem capa
+        if s.thumbs.is_empty() && s.id != "steam" { continue; }
         let todo: Vec<Game> = {
             let d = ctx.lib.data.lock().unwrap();
             d.games.iter().filter(|g| g.sys == si && g.present).filter(|g| {
@@ -360,6 +374,15 @@ fn covers_for(a: &ureq::Agent, ctx: &NetCtx, st: &NetState, sys: Option<usize>, 
         };
         if todo.is_empty() { continue; }
         *st.status.lock().unwrap() = format!("Capas de {}", s.name);
+        if s.id == "steam" {
+            total += todo.len();
+            for g in &todo {
+                if st.cancel.load(Ordering::Relaxed) { break; }
+                if steam_cover(a, st, &ctx.data, g) { found += 1; } else { missing += 1; }
+                st.covers_version.fetch_add(1, Ordering::Release);
+            }
+            continue;
+        }
         let box_l = get_list(a, &ctx.data, s, "Named_Boxarts");
         let snap_l = if box_l.is_empty() { Vec::new() } else { get_list(a, &ctx.data, s, "Named_Snaps") };
         total += todo.len();

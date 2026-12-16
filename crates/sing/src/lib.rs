@@ -7,6 +7,7 @@ pub mod device;
 pub mod externos;
 pub mod fonts;
 pub mod img;
+pub mod instalados;
 pub mod library;
 pub mod medal;
 pub mod net;

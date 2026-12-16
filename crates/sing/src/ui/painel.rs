@@ -82,7 +82,9 @@ impl Central {
         g.text_fit(F_TITLE, fs, x, ty + (1.0 - k) * 10.0 * u, right_col - x, TEXT, a * k, &tup, 0.0);
         let cdef = self.lib.core_for(s);
         let cp = self.core_installed(cdef.plat_id());
-        let v = [fmt_duration(gm.seconds), fmt_date(gm.added), gm.sessions.to_string(), cdef.label.to_string()];
+        // jogo da loja ou app do celular roda fora da central: não dá para medir o tempo daqui
+        let tempo = if crate::systems::is_native(s) { "fora da central".to_string() } else { fmt_duration(gm.seconds) };
+        let v = [tempo, fmt_date(gm.added), gm.sessions.to_string(), cdef.label.to_string()];
         let lb = ["TEMPO JOGADO", "CHEGOU EM", "SESSÕES", "RODA COM"];
         let mut sx = x;
         let sy = ty + 26.0 * u;

@@ -215,6 +215,16 @@ impl Plat {
         #[cfg(not(windows))]
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
+    /// Jogo instalado no PC: link da loja (steam://, com.epicgames.launcher://) ou executável (GOG).
+    pub fn abrir_nativo(&mut self, alvo: &str) {
+        if alvo.contains("://") { self.open_url(alvo); return; }
+        let exe = std::path::Path::new(alvo);
+        let mut c = std::process::Command::new(exe);
+        if let Some(d) = exe.parent() { c.current_dir(d); }
+        if let Err(e) = c.spawn() { sing_libretro::log(&format!("não abriu {alvo}: {e}")); }
+    }
+    /// Só o Android tem apps de jogo; os jogos das lojas do PC a biblioteca acha sozinha.
+    pub fn jogos_instalados(&mut self, _capas: &std::path::Path) -> Vec<crate::instalados::Achado> { Vec::new() }
     pub fn toggle_fullscreen(&mut self) {
         let f = if self.window.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) };
         self.window.set_fullscreen(f);

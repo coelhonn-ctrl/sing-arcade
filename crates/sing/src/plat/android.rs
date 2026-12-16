@@ -345,6 +345,22 @@ impl Plat {
         drop(env);
         self.call("abrirLink", "(Landroid/app/Activity;Ljava/lang/String;)V", &[self.act(), JValue::Object(&s)]);
     }
+    /// Abre um app de jogo instalado no celular (pelo pacote).
+    pub fn abrir_nativo(&mut self, pacote: &str) {
+        let mut env = self.env();
+        let Ok(s) = env.new_string(pacote) else { return };
+        drop(env);
+        self.call("abrirApp", "(Landroid/app/Activity;Ljava/lang/String;)V", &[self.act(), JValue::Object(&s)]);
+    }
+    /// Apps de jogo instalados (categoria Jogo no Android). O ícone de cada um vira a capa em `capas`, uma vez só.
+    pub fn jogos_instalados(&mut self, capas: &std::path::Path) -> Vec<crate::instalados::Achado> {
+        let _ = std::fs::create_dir_all(capas);
+        let mut env = self.env();
+        let Ok(s) = env.new_string(capas.to_string_lossy()) else { return Vec::new() };
+        drop(env);
+        let t = self.call_string("jogosInstalados", "(Landroid/app/Activity;Ljava/lang/String;)Ljava/lang/String;", &[self.act(), JValue::Object(&s)]).unwrap_or_default();
+        crate::instalados::apps_android(&t)
+    }
     pub fn device_info(&self) -> crate::device::RawDevice {
         let man = prop("ro.product.manufacturer");
         let model = prop("ro.product.model");

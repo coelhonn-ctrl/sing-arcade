@@ -28,6 +28,8 @@ serde_json = "1"
 sha2 = { version = "0.10", default-features = false }
 glow = "0.16"
 png = "0.17"
+# capas que a Steam já guardou no PC (JPEG); convertidas uma vez para PNG
+jpeg-decoder = { version = "0.3", default-features = false }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }

@@ -18,6 +18,9 @@ pub struct Game {
     pub sessions: i64,
     pub present: bool,
     pub order: usize,
+    /// Jogo do próprio aparelho (Steam, GOG, Epic, app do Android): link ou executável que abre.
+    /// Vazio nas ROMs. Vem da busca, não é gravado (muda se o jogo for reinstalado em outro lugar).
+    pub abrir: String,
 }
 
 #[derive(Clone, Debug)]
@@ -31,12 +34,14 @@ pub struct Settings {
     pub autosave: bool,
     /// atualização: true = baixa e instala sozinha; false = mostra o que mudou e pergunta
     pub auto_update: bool,
+    /// além da pasta de ROMs: pastas comuns, cartão SD, jogos das lojas do PC e apps de jogo do celular
+    pub procurar_aparelho: bool,
     pub core_choice: Vec<(String, String)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { rom_dir: String::new(), touch_opacity: 70, touch_size: 100, vibrate: true, show_fps: false, smooth: false, autosave: true, auto_update: false, core_choice: Vec::new() }
+        Settings { rom_dir: String::new(), touch_opacity: 70, touch_size: 100, vibrate: true, show_fps: false, smooth: false, autosave: true, auto_update: false, procurar_aparelho: true, core_choice: Vec::new() }
     }
 }
 
@@ -52,6 +57,8 @@ pub struct Library {
     pub version: AtomicU32,
     pub scanning: AtomicBool,
     pub dir: PathBuf,
+    /// Apps de jogo do celular, entregues pela central antes de cada busca (a lista vem do Android).
+    pub apps: Mutex<Vec<crate::instalados::Achado>>,
 }
 
 pub fn now() -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
@@ -64,7 +71,14 @@ fn fill_game(path: &str, sys: usize) -> Game {
     if matches!(SYSTEMS[sys].id, "ps3" | "ps4") {
         if let Some(t) = crate::externos::sfo_da_pasta(Path::new(path)).and_then(|f| crate::externos::titulo_sfo(&f)) { title = t; }
     }
-    Game { path: path.into(), base, title, region, sys, added: 0, last_played: 0, seconds: 0, sessions: 0, present: true, order: 0 }
+    Game { path: path.into(), base, title, region, sys, added: 0, last_played: 0, seconds: 0, sessions: 0, present: true, order: 0, abrir: String::new() }
+}
+
+/// Jogo instalado no aparelho: a chave ("steam:570") faz o papel do caminho.
+fn native_game(a: &crate::instalados::Achado) -> Option<Game> {
+    let sys = systems::by_id(a.sys)?;
+    let path = crate::instalados::chave(a.sys, &a.id);
+    Some(Game { base: a.id.clone(), title: a.titulo.clone(), region: String::new(), abrir: a.abrir.clone(), ..fill_game(&path, sys) })
 }
 
 fn ext_of(p: &str) -> String {
@@ -109,6 +123,7 @@ fn parse_cfg(s: &mut Settings, cfg: &str, rom_dir: bool) {
             "smooth" => s.smooth = n != 0,
             "autosave" => s.autosave = n != 0,
             "auto_update" => s.auto_update = n != 0,
+            "procurar_aparelho" => s.procurar_aparelho = n != 0,
             _ if k.starts_with("core.") => cores.push((k[5..].to_string(), v.to_string())),
             _ => {}
         }
@@ -118,7 +133,7 @@ fn parse_cfg(s: &mut Settings, cfg: &str, rom_dir: bool) {
 
 impl Library {
     pub fn new(dir: &Path) -> Arc<Library> {
-        Arc::new(Library { data: Mutex::new(LibData { count_by_sys: vec![0; SYSTEMS.len()], ..Default::default() }), version: AtomicU32::new(0), scanning: AtomicBool::new(false), dir: dir.into() })
+        Arc::new(Library { data: Mutex::new(LibData { count_by_sys: vec![0; SYSTEMS.len()], ..Default::default() }), version: AtomicU32::new(0), scanning: AtomicBool::new(false), dir: dir.into(), apps: Mutex::new(Vec::new()) })
     }
 
     pub fn bump(&self) { self.version.fetch_add(1, Ordering::Release); }
@@ -162,8 +177,8 @@ impl Library {
     pub fn save_settings(&self) {
         let d = self.data.lock().unwrap();
         let s = &d.set;
-        let mut out = format!("rom_dir={}\ntouch_opacity={}\ntouch_size={}\nvibrate={}\nshow_fps={}\nsmooth={}\nautosave={}\nauto_update={}\n",
-            s.rom_dir, s.touch_opacity, s.touch_size, s.vibrate as i32, s.show_fps as i32, s.smooth as i32, s.autosave as i32, s.auto_update as i32);
+        let mut out = format!("rom_dir={}\ntouch_opacity={}\ntouch_size={}\nvibrate={}\nshow_fps={}\nsmooth={}\nautosave={}\nauto_update={}\nprocurar_aparelho={}\n",
+            s.rom_dir, s.touch_opacity, s.touch_size, s.vibrate as i32, s.show_fps as i32, s.smooth as i32, s.autosave as i32, s.auto_update as i32, s.procurar_aparelho as i32);
         for (k, v) in &s.core_choice { out += &format!("core.{k}={v}\n"); }
         let _ = sing_libretro::gravar_atomico(&self.dir.join("central.cfg"), out.as_bytes());
     }
@@ -200,9 +215,10 @@ impl Library {
         if self.scanning.swap(true, Ordering::AcqRel) { return; }
         let me = self.clone();
         let _ = std::thread::Builder::new().name("biblioteca".into()).stack_size(256 * 1024).spawn(move || {
-            let root = me.data.lock().unwrap().set.rom_dir.clone();
+            let (root, aparelho) = { let d = me.data.lock().unwrap(); (d.set.rom_dir.clone(), d.set.procurar_aparelho) };
             let mut found = Vec::new();
             scan_dir(&mut found, Path::new(&root), None, 0);
+            if aparelho { me.scan_device(&mut found, &root); }
             // Sing OS: a loja PortMaster aparece como o primeiro item de Ports
             #[cfg(feature = "kms")]
             if Path::new(PORTMASTER).exists() {
@@ -215,7 +231,13 @@ impl Library {
                 let mut d = me.data.lock().unwrap();
                 for g in d.games.iter_mut() { g.present = false; }
                 for mut ng in found {
-                    if let Some(g) = d.games.iter_mut().find(|g| g.path == ng.path) { g.present = true; g.sys = ng.sys; continue; }
+                    if let Some(g) = d.games.iter_mut().find(|g| g.path == ng.path) {
+                        g.present = true;
+                        g.sys = ng.sys;
+                        // jogo da loja: o nome e o jeito de abrir vêm sempre da busca
+                        if !ng.abrir.is_empty() { g.title = ng.title; g.base = ng.base; g.abrir = ng.abrir; }
+                        continue;
+                    }
                     ng.added = t;
                     d.games.push(ng);
                 }
@@ -228,6 +250,28 @@ impl Library {
             me.bump();
             me.save();
         });
+    }
+
+    /// ROMs nas pastas comuns e jogos instalados no aparelho (lojas do PC, apps do celular).
+    /// Cada arquivo entra uma vez só, mesmo achado por dois caminhos.
+    fn scan_device(&self, found: &mut Vec<Game>, root: &str) {
+        let t0 = std::time::Instant::now();
+        let antes = found.len();
+        let mut vistos: std::collections::HashSet<PathBuf> = found.iter().map(|g| canon(&g.path)).collect();
+        for dir in crate::instalados::pastas_comuns() {
+            let mut v = Vec::new();
+            scan_dir(&mut v, &dir, None, 0);
+            for g in v { if vistos.insert(canon(&g.path)) { found.push(g); } }
+        }
+        let roms = found.len() - antes;
+        let mut nativos = crate::instalados::no_pc();
+        nativos.extend(self.apps.lock().unwrap().iter().cloned());
+        for a in &nativos {
+            let Some(g) = native_game(a) else { continue };
+            if let Some(src) = &a.capa { steam_cover(&self.dir, &g, src); }
+            found.push(g);
+        }
+        sing_libretro::log(&format!("biblioteca: aparelho {roms} ROMs fora de {root} e {} instalados ({} ms)", nativos.len(), t0.elapsed().as_millis()));
     }
 
     /// Resultado do jogo que acabou de fechar: {"path":"...","seconds":123.4,...}
@@ -284,6 +328,17 @@ impl Library {
         // o primeiro que existe aqui (PS3 no celular: ARMSX3; no PC: RPCS3)
         s.cores.iter().find(|c| c.disponivel()).unwrap_or(&s.cores[0])
     }
+}
+
+fn canon(p: &str) -> PathBuf { std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)) }
+
+/// Capa que a Steam já tem no disco (JPEG 600x900) vira a capa da central, uma vez só.
+fn steam_cover(data: &Path, g: &Game, src: &Path) {
+    let dest = cover_path(data, g, false);
+    if dest.is_file() { return; }
+    let Ok(jpg) = std::fs::read(src) else { return };
+    if let Some(p) = dest.parent() { let _ = std::fs::create_dir_all(p); }
+    crate::img::jpeg_to_png(&jpg, &dest, 320, 480);
 }
 
 fn recount(d: &mut LibData) {
@@ -354,13 +409,15 @@ fn scan_dir(out: &mut Vec<Game>, dir: &Path, forced: Option<usize>, depth: u32) 
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') { continue; }
         let full = e.path();
-        let Ok(md) = std::fs::metadata(&full) else { continue };
-        if md.is_dir() {
+        // tipo vem da própria listagem (sem abrir cada arquivo): pastas como Downloads e DCIM ficam baratas
+        let Ok(ft) = e.file_type() else { continue };
+        let is_dir = if ft.is_symlink() { full.is_dir() } else { ft.is_dir() };
+        if is_dir {
             // jogo do PS3/PS4 em pasta: a pasta inteira é um jogo
             if let Some(f) = forced.filter(|&f| matches!(SYSTEMS[f].id, "ps3" | "ps4")) {
                 if crate::externos::sfo_da_pasta(&full).is_some() {
                     let mut g = fill_game(&full.to_string_lossy(), f);
-                    g.added = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+                    g.added = std::fs::metadata(&full).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                     out.push(g);
                     continue;
                 }
@@ -369,6 +426,8 @@ fn scan_dir(out: &mut Vec<Game>, dir: &Path, forced: Option<usize>, depth: u32) 
             // pastas dentro de ports/ são os arquivos de cada port (só os .sh da raiz são jogos)
             if forced.is_some_and(|f| SYSTEMS[f].id == "ports") { continue; }
             let s = forced.or_else(|| systems::for_folder(&name));
+            // pasta "steam", "android"…: jogos instalados não são ROMs, vêm das lojas
+            if s.is_some_and(systems::is_native) { continue; }
             // Sing OS: consoles que só rodam com emulador externo (PS3, Switch…) não existem lá
             if cfg!(feature = "kms") && s.is_some_and(|i| systems::so_externo(&SYSTEMS[i])) { continue; }
             if s.is_some() || depth == 0 { scan_dir(out, &full, s, depth + 1); }
@@ -394,6 +453,7 @@ fn scan_dir(out: &mut Vec<Game>, dir: &Path, forced: Option<usize>, depth: u32) 
         // ports só existem no Sing OS, e só os .sh da pasta ports
         if SYSTEMS[s].id == "ports" && (!cfg!(feature = "kms") || forced != Some(s)) { continue; }
         let mut g = fill_game(&full.to_string_lossy(), s);
+        let Ok(md) = std::fs::metadata(&full) else { continue };
         g.added = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
         out.push(g);
     }

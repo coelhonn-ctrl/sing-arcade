@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.singarcade.app"
-    android:versionCode="15"
-    android:versionName="0.6.4">
+    android:versionCode="16"
+    android:versionName="0.6.5">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -22,7 +22,8 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
-    <!-- emuladores externos (PS3, PS4, Switch…): ver quais estão instalados e abrir o jogo neles -->
+    <!-- Android 11+: ver os apps da tela inicial (jogos instalados no celular) e os emuladores
+         externos (PS3, PS4, Switch…) para abrir o jogo neles -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
