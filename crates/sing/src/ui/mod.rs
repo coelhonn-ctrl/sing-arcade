@@ -295,7 +295,7 @@ impl Central {
         for sd in SYSTEMS.iter() {
             for c in sd.cores.iter() {
                 let id = c.plat_id();
-                if id.is_empty() || !net::core_available(id) || v.iter().any(|x| x == id) || self.core_installed(id).is_some() { continue; }
+                if id.is_empty() || id == PORT_CORE || !net::core_available(id) || v.iter().any(|x| x == id) || self.core_installed(id).is_some() { continue; }
                 v.push(id.into());
             }
         }
@@ -315,8 +315,8 @@ impl Central {
         (((rw + 10.0 * u) / (170.0 * u)).floor() as usize).max(1)
     }
     fn core_installed(&self, id: &str) -> Option<PathBuf> {
-        // ports não usam núcleo: quem roda é o script (bash do sistema)
-        if id == "port" { return Some(PathBuf::from("/usr/bin/bash")); }
+        // ports não usam núcleo: quem roda é o script; "instalado" = PortMaster no sistema (só Sing OS)
+        if id == PORT_CORE { return portmaster_sistema(); }
         net::core_path(&self.data, &self.bundled, id)
     }
     fn core_embedded(&self, p: &std::path::Path) -> bool { p.starts_with(&self.bundled) }
@@ -1069,6 +1069,26 @@ impl Central {
         if tem && !cfg!(feature = "kms") { self.srow(RowKind::Action, 53, "Apagar a chave", "", "As atualizações continuam, sem chave."); }
     }
 
+    /// Linha do PortMaster em Núcleos: no Sing OS vem no sistema e instala no cartão ao abrir;
+    /// no Windows e no Android não existe (os ports são programas Linux ARM de portátil).
+    fn portmaster_row(&mut self, s: usize) {
+        if portmaster_sistema().is_none() {
+            let (v, help) = if cfg!(feature = "kms") {
+                ("PortMaster · não veio no sistema", "Esta imagem do Sing OS não trouxe o PortMaster.")
+            } else {
+                ("PortMaster · só no Sing OS", "Os ports do PortMaster são jogos recompilados para Linux de portátil (R36S e parecidos). Não rodam no Windows nem no Android.")
+            };
+            self.srow(RowKind::Info, 0, SYSTEMS[s].name, v, help);
+            return;
+        }
+        let v = match portmaster_cartao() {
+            Some(ver) => format!("PortMaster · embutido · {ver} no cartão"),
+            None => "PortMaster · embutido · instala ao abrir".into(),
+        };
+        let help = if self.touch_ui { "Vem no Sing OS. Toque para instalar ou atualizar no cartão (roms/ports) e abrir a loja de ports." } else { "Vem no Sing OS. Aperte A para instalar ou atualizar no cartão (roms/ports) e abrir a loja de ports." };
+        self.srow(RowKind::Action, 100 + s, SYSTEMS[s].name, &v, help);
+    }
+
     fn srow(&mut self, kind: RowKind, id: usize, label: &str, value: &str, help: &str) {
         self.srows.push(SRow { kind, id, label: label.into(), value: value.into(), help: help.into() });
     }
@@ -1103,6 +1123,7 @@ impl Central {
                 for s in 0..SYSTEMS.len() {
                     let cdef = self.lib.core_for(s);
                     let id = cdef.plat_id();
+                    if id == PORT_CORE { self.portmaster_row(s); continue; }
                     let nopt = SYSTEMS[s].cores.len();
                     let cp = self.core_installed(id);
                     let st = if dl_on && dl_id == id { "baixando…" } else if let Some(p) = &cp { if self.core_embedded(p) { "embutido" } else { "instalado" } } else if self.touch_ui { "toque para baixar" } else { "clique para baixar" };
@@ -1206,6 +1227,11 @@ impl Central {
                     d.set.core_choice.push((SYSTEMS[s].id.into(), cores[nc].id.into()));
                 }
                 self.lib.save_settings();
+            } else if dir == 0 && self.core_id(s) == PORT_CORE {
+                // PortMaster: abrir instala/atualiza no cartão e abre a loja de ports
+                #[cfg(feature = "kms")]
+                if portmaster_sistema().is_some() { p.launch_port(crate::library::PORTMASTER); return; }
+                self.show_toast(if cfg!(feature = "kms") { "Este Sing OS veio sem o PortMaster" } else { "PortMaster só roda no Sing OS (R36S)" }, 3.0);
             } else if dir == 0 {
                 let id = self.core_id(s);
                 if self.core_installed(id).is_none() { self.net.core(id); self.show_toast("Baixando o núcleo…", 2.5); }
@@ -2174,4 +2200,21 @@ fn copy_support(from: &std::path::Path, to: &std::path::Path) {
         let dst = to.join(e.file_name());
         if e.path().is_dir() && !dst.exists() { copy_dir(&e.path(), &dst); }
     }
+}
+
+/// Núcleo "port" do sistema Ports: não é libretro, quem roda é o PortMaster.
+const PORT_CORE: &str = "port";
+
+/// Script do PortMaster que vem no Sing OS (instala no cartão na primeira vez).
+fn portmaster_sistema() -> Option<PathBuf> {
+    #[cfg(feature = "kms")]
+    { let p = std::path::Path::new(crate::library::PORTMASTER); if p.is_file() { return Some(p.to_path_buf()); } }
+    None
+}
+
+/// Versão do PortMaster já instalada no cartão (roms/ports/PortMaster/version), se houver.
+fn portmaster_cartao() -> Option<String> {
+    let v = std::fs::read_to_string("/roms/ports/PortMaster/version").ok()?;
+    let v = v.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string();
+    if v.is_empty() { None } else { Some(v) }
 }

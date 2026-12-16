@@ -1962,7 +1962,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sing"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "android-activity",
  "aws-lc-rs",
@@ -2000,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "sing-gfx"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "ab_glyph",
  "glow",
@@ -2008,14 +2008,14 @@ dependencies = [
 
 [[package]]
 name = "sing-init"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sing-libretro"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "cc",
  "libloading",
