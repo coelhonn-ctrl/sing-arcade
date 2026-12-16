@@ -80,12 +80,32 @@ pub fn jogos_locais(lib: &Library) -> Vec<Jogo> {
     let mut v: Vec<Jogo> = lib.data.lock().unwrap().games.iter()
         // jogos das lojas e apps do celular não são arquivos: cada aparelho instala os seus
         .filter(|g| g.present && !crate::systems::is_native(g.sys)).cloned().map(|g| {
-        let arquivos = arquivos_do_jogo(Path::new(&g.path));
+        let mut arquivos = arquivos_do_jogo(Path::new(&g.path));
+        if SYSTEMS[g.sys].id == "ports" { arquivos_do_port(Path::new(&g.path), &mut arquivos); }
         let tam = arquivos.iter().map(|a| std::fs::metadata(a).map(|m| m.len()).unwrap_or(0)).sum();
         Jogo { sys: g.sys, titulo: g.title.clone(), g, arquivos, tam }
-    }).collect();
-    v.sort_by(|a, b| (a.sys, a.titulo.to_lowercase()).cmp(&(b.sys, b.titulo.to_lowercase())));
+    }).filter(|j| !j.arquivos.is_empty()).collect();
+    v.sort_by_key(|j| (j.sys, j.titulo.to_lowercase()));
     v
+}
+
+/// Port (Sing OS): o script sozinho não roda; vão junto a pasta do jogo (GAMEDIR) e os runtimes
+/// do PortMaster que ele monta. A loja PortMaster em si é do sistema e nunca passa.
+fn arquivos_do_port(script: &Path, out: &mut Vec<PathBuf>) {
+    #[cfg(feature = "kms")]
+    if script == Path::new(crate::library::PORTMASTER) { out.clear(); return; }
+    if let Some(dir) = crate::library::port_gamedir(script) {
+        let mut achados = Vec::new();
+        if dir.is_dir() { varrer(&dir, &dir, &mut achados, 0); }
+        out.extend(achados.into_iter().map(|(_, p)| p));
+    }
+    out.extend(crate::library::port_runtimes(script));
+}
+
+/// Ports só passam de um Sing OS (R36S e parecidos) para outro: são programas Linux ARM de
+/// portátil, que não rodam no Windows nem no Android.
+pub fn ports_compativeis(plat_outro: &str) -> bool {
+    cfg!(feature = "kms") && plat_outro == "Sing OS"
 }
 
 /// O arquivo do jogo e os que ele cita (.cue → .bin, .gdi → faixas, .m3u → discos, .ccd → .img/.sub).
@@ -280,58 +300,16 @@ pub fn manifesto(l: &Lugar, jogos: &[Jogo], plano: &Plano, ac: &Aceita, wifi: Ve
             let c = crate::library::cover_path(&l.data, &j.g, snap);
             if let Some(it) = rel_de(&l.data, &c).and_then(|r| item_arquivo(Tipo::Capa, r, &c)) { if vistos.insert(c) { v.push(it); } }
         }
-        if plano.saves && !meu {
-            for (tipo, dir) in [(Tipo::Save, &saves), (Tipo::Estado, &estados)] {
-                let pre = format!("{}.", j.g.base);
-                for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    if n.starts_with(&pre) && !ignorar(&n) {
-                        if let Some(it) = item_arquivo(tipo, n, &e.path()) { v.push(it); }
-                    }
-                }
-            }
-        }
+        if plano.saves && !meu { v.extend(saves_do_jogo(j, &saves, &estados)); }
         if meu && (j.g.seconds > 0 || j.g.last_played > 0) {
             tempo += &format!("{rel_principal}\t{}\t{}\t{}\t{}\n", j.g.added, j.g.last_played, j.g.seconds, j.g.sessions);
         }
     }
     if meu {
-        let mut arqs: Vec<(Tipo, String, PathBuf)> = Vec::new();
-        let mut dados = vec!["perfis.txt", "perfil-atual.txt", "perfis", "conquistas", "github-chave.txt", "opcoes", "emuladores-perguntado", "capas"];
-        if ac.mesma_plataforma { dados.push("nucleos"); }
-        for (tipo, base, nomes) in [(Tipo::Dados, &l.data, dados), (Tipo::Usuario, &l.user, vec!["saves", "estados", "perfis", "bios"])] {
-            for n in nomes {
-                let p = base.join(n);
-                let mut achados = Vec::new();
-                if p.is_dir() { varrer(base, &p, &mut achados, 0); } else if p.is_file() { achados.push((n.to_string(), p)); }
-                for (rel, p) in achados {
-                    // tabelas com caminhos de jogos: vão traduzidas (cada aparelho tem a sua pasta de ROMs)
-                    let nome = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                    if tipo == Tipo::Dados && nome == "jogado.tsv" { continue; }
-                    // perfis/<id>/saves|estados são da pasta do usuário; o resto de perfis/<id> é dado
-                    let saves_de_perfil = rel.starts_with("perfis/") && matches!(rel.split('/').nth(2), Some("saves" | "estados"));
-                    if rel.starts_with("perfis/") && saves_de_perfil != (tipo == Tipo::Usuario) { continue; }
-                    let tipo = if tipo == Tipo::Dados && rel.starts_with("capas/") { Tipo::Capa } else { tipo };
-                    arqs.push((tipo, rel, p));
-                }
-            }
-        }
-        for (tipo, rel, p) in arqs {
+        for (tipo, rel, p) in arquivos_do_aparelho(l, ac.mesma_plataforma) {
             if vistos.insert(p.clone()) { if let Some(it) = item_arquivo(tipo, rel, &p) { v.push(it); } }
         }
-        // tabelas por perfil com caminho de jogo na 1ª coluna
-        let mut tabelas: Vec<PathBuf> = vec![l.data.join("salvamento-automatico-desligado.txt"), l.data.join("jogado.tsv")];
-        for e in std::fs::read_dir(l.data.join("perfis")).into_iter().flatten().flatten() { tabelas.push(e.path().join("jogado.tsv")); }
-        for t in tabelas {
-            let Ok(txt) = std::fs::read_to_string(&t) else { continue };
-            let Some(rel) = rel_de(&l.data, &t) else { continue };
-            let mut out = String::new();
-            for linha in txt.lines() {
-                let (c0, resto) = linha.split_once('\t').map(|(a, b)| (a, Some(b))).unwrap_or((linha, None));
-                if let Some(r) = rels_jogo.get(c0) { out += r; if let Some(x) = resto { out.push('\t'); out += x; } out.push('\n'); }
-            }
-            v.push(item_mem(Tipo::Caminhos, &rel, out.into_bytes()));
-        }
+        v.extend(tabelas_traduzidas(l, &rels_jogo));
         if let Ok(cfg) = std::fs::read_to_string(l.data.join("central.cfg")) {
             let c: String = cfg.lines().filter(|x| !x.starts_with("rom_dir=")).map(|x| format!("{x}\n")).collect();
             v.push(item_mem(Tipo::Cfg, "central.cfg", c.into_bytes()));
@@ -346,6 +324,65 @@ pub fn manifesto(l: &Lugar, jogos: &[Jogo], plano: &Plano, ac: &Aceita, wifi: Ve
     v.retain(|i| ac.tipos.contains(i.tipo.nome()) && !i.rel.contains(['\t', '\n']));
     fora.itens += (antes - v.len()) as u32;
     (v, fora)
+}
+
+/// Saves e estados de um jogo (arquivos que começam com o nome base dele).
+fn saves_do_jogo(j: &Jogo, saves: &Path, estados: &Path) -> Vec<Item> {
+    let mut v = Vec::new();
+    let pre = format!("{}.", j.g.base);
+    for (tipo, dir) in [(Tipo::Save, saves), (Tipo::Estado, estados)] {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if n.starts_with(&pre) && !ignorar(&n) {
+                if let Some(it) = item_arquivo(tipo, n, &e.path()) { v.push(it); }
+            }
+        }
+    }
+    v
+}
+
+/// "Clonar como meu": tudo das pastas de dados e do usuário que passa como arquivo (tipo, caminho relativo, arquivo).
+fn arquivos_do_aparelho(l: &Lugar, mesma_plataforma: bool) -> Vec<(Tipo, String, PathBuf)> {
+    let mut arqs: Vec<(Tipo, String, PathBuf)> = Vec::new();
+    let mut dados = vec!["perfis.txt", "perfil-atual.txt", "perfis", "conquistas", "github-chave.txt", "opcoes", "emuladores-perguntado", "capas"];
+    if mesma_plataforma { dados.push("nucleos"); }
+    for (tipo, base, nomes) in [(Tipo::Dados, &l.data, dados), (Tipo::Usuario, &l.user, vec!["saves", "estados", "perfis", "bios"])] {
+        for n in nomes {
+            let p = base.join(n);
+            let mut achados = Vec::new();
+            if p.is_dir() { varrer(base, &p, &mut achados, 0); } else if p.is_file() { achados.push((n.to_string(), p)); }
+            for (rel, p) in achados {
+                // tabelas com caminhos de jogos: vão traduzidas (cada aparelho tem a sua pasta de ROMs)
+                let nome = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                if tipo == Tipo::Dados && nome == "jogado.tsv" { continue; }
+                // perfis/<id>/saves|estados são da pasta do usuário; o resto de perfis/<id> é dado
+                let saves_de_perfil = rel.starts_with("perfis/") && matches!(rel.split('/').nth(2), Some("saves" | "estados"));
+                if rel.starts_with("perfis/") && saves_de_perfil != (tipo == Tipo::Usuario) { continue; }
+                let tipo = if tipo == Tipo::Dados && rel.starts_with("capas/") { Tipo::Capa } else { tipo };
+                arqs.push((tipo, rel, p));
+            }
+        }
+    }
+    arqs
+}
+
+/// Tabelas por perfil com caminho de jogo na 1ª coluna: vão com o caminho relativo à pasta de ROMs
+/// (`rels_jogo`: caminho daqui → relativo), e só as linhas de jogos que também vão.
+fn tabelas_traduzidas(l: &Lugar, rels_jogo: &HashMap<String, String>) -> Vec<Item> {
+    let mut tabelas: Vec<PathBuf> = vec![l.data.join("salvamento-automatico-desligado.txt"), l.data.join("jogado.tsv")];
+    for e in std::fs::read_dir(l.data.join("perfis")).into_iter().flatten().flatten() { tabelas.push(e.path().join("jogado.tsv")); }
+    let mut v = Vec::new();
+    for t in tabelas {
+        let Ok(txt) = std::fs::read_to_string(&t) else { continue };
+        let Some(rel) = rel_de(&l.data, &t) else { continue };
+        let mut out = String::new();
+        for linha in txt.lines() {
+            let (c0, resto) = linha.split_once('\t').map(|(a, b)| (a, Some(b))).unwrap_or((linha, None));
+            if let Some(r) = rels_jogo.get(c0) { out += r; if let Some(x) = resto { out.push('\t'); out += x; } out.push('\n'); }
+        }
+        v.push(item_mem(Tipo::Caminhos, &rel, out.into_bytes()));
+    }
+    v
 }
 
 pub fn manifesto_texto(v: &[Item]) -> String {
@@ -388,7 +425,8 @@ pub fn permitido(c: &Chegando, plano: &Plano, mesma_plataforma: bool) -> bool {
     let primeiro = c.rel.split('/').next().unwrap_or("");
     let meu = plano.modo == Modo::Meu;
     match c.tipo {
-        Tipo::Rom => plano.modo != Modo::Plataforma || primeiro == plano.sistema,
+        // ports só entram num Sing OS
+        Tipo::Rom => (primeiro != "ports" || cfg!(feature = "kms")) && (plano.modo != Modo::Plataforma || primeiro == plano.sistema),
         Tipo::Capa => primeiro == "capas",
         Tipo::Save | Tipo::Estado => plano.saves && !meu,
         Tipo::Dados => meu && DADOS_OK.contains(&primeiro) && (primeiro != "nucleos" || mesma_plataforma),
@@ -417,6 +455,8 @@ pub fn destino(l: &Lugar, pastas: &HashMap<usize, PathBuf>, tipo: Tipo, rel: &st
         Tipo::Rom => {
             let (sys_id, sub) = rel.split_once('/')?;
             let s = systems::by_id(sys_id)?;
+            // ports só entram num Sing OS
+            if sys_id == "ports" && !cfg!(feature = "kms") { return None; }
             pastas.get(&s).cloned().unwrap_or_else(|| l.rom_dir().join(sys_id)).join(sub)
         }
         Tipo::Capa | Tipo::Dados | Tipo::Caminhos => l.data.join(rel),
@@ -576,6 +616,29 @@ mod tests {
         std::fs::write(d.join("j (Track 2).bin"), b"b").unwrap();
         let v = arquivos_do_jogo(&d.join("j.cue"));
         assert_eq!(v.len(), 3);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn port_leva_pasta_e_runtime() {
+        let d = std::env::temp_dir().join(format!("sing-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let ports = d.join("ports");
+        std::fs::create_dir_all(ports.join("jogo/conf")).unwrap();
+        std::fs::create_dir_all(ports.join("PortMaster/libs")).unwrap();
+        std::fs::write(ports.join("Jogo.sh"), "GAMEDIR=\"/$directory/ports/jogo\"\nruntime=\"mono-6.12\"\n").unwrap();
+        std::fs::write(ports.join("jogo/conf/a.ini"), b"a").unwrap();
+        std::fs::write(ports.join("jogo/jogo.aarch64"), b"b").unwrap();
+        std::fs::write(ports.join("PortMaster/libs/mono-6.12.squashfs"), b"c").unwrap();
+        std::fs::write(ports.join("PortMaster/libs/outro.squashfs"), b"d").unwrap();
+        let script = ports.join("Jogo.sh");
+        let mut v = arquivos_do_jogo(&script);
+        arquivos_do_port(&script, &mut v);
+        let mut rels: Vec<String> = v.iter().filter_map(|p| rel_rom(&d, crate::systems::ports_index(), p)).collect();
+        rels.sort();
+        assert_eq!(rels, ["ports/Jogo.sh", "ports/PortMaster/libs/mono-6.12.squashfs", "ports/jogo/conf/a.ini", "ports/jogo/jogo.aarch64"]);
+        assert!(!ports_compativeis("Windows") && !ports_compativeis("Android"));
+        assert_eq!(ports_compativeis("Sing OS"), cfg!(feature = "kms"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

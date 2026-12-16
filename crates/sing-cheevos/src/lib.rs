@@ -42,7 +42,11 @@ pub struct Runtime { _p: () }
 
 impl Runtime {
     /// `mmap` é o `retro_memory_map` que o núcleo informou (ou nulo). None se o núcleo não expõe memória.
-    pub fn new(console: u32, mmap: *const c_void, mem: MemFn, size: SizeFn) -> Option<Runtime> {
+    ///
+    /// # Safety
+    /// `mmap` precisa ser nulo ou apontar para um `retro_memory_map` válido enquanto o `Runtime` viver,
+    /// e `mem`/`size` precisam devolver ponteiros/tamanhos coerentes da memória do núcleo.
+    pub unsafe fn new(console: u32, mmap: *const c_void, mem: MemFn, size: SizeFn) -> Option<Runtime> {
         let total = unsafe { sc_init(console, mmap, Some(mem), Some(size)) };
         if total == 0 { unsafe { sc_free() }; return None; }
         Some(Runtime { _p: () })
@@ -72,7 +76,7 @@ mod tests {
     unsafe extern "C" fn size(id: u32) -> usize { if id == 2 { 2048 } else { 0 } }
     #[test]
     fn avalia() {
-        let mut rt = super::Runtime::new(7, std::ptr::null(), mem, size).expect("memória");
+        let mut rt = unsafe { super::Runtime::new(7, std::ptr::null(), mem, size) }.expect("memória");
         assert!(rt.add(42, "0xH0010=5"));
         for _ in 0..3 { assert!(rt.frame().is_empty()); }
         unsafe { RAM[0x10] = 5; }

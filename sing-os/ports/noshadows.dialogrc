@@ -1,0 +1,3 @@
+# dialog sem sombra (o mesmo efeito do /opt/inttools/noshadows.dialogrc do dArkOS)
+use_shadow = OFF
+use_colors = ON

@@ -350,6 +350,26 @@ fn recount(d: &mut LibData) {
 #[cfg(feature = "kms")]
 pub const PORTMASTER: &str = "/usr/share/sing/PortMaster.sh";
 
+/// Pasta de dados de um port: GAMEDIR do script ("/$directory/ports/<nome>"), ao lado do .sh.
+pub fn port_gamedir(script: &Path) -> Option<PathBuf> {
+    let txt = std::fs::read_to_string(script).ok()?;
+    let gd = txt.lines().find_map(|l| l.trim().strip_prefix("GAMEDIR="))?;
+    let gd = gd.trim_matches(|c| c == '"' || c == '\'');
+    let i = gd.find("/ports/")?;
+    let name = gd[i + 7..].split('/').next().unwrap_or("");
+    if name.is_empty() || name.contains('$') || name.contains("..") { return None; }
+    Some(script.parent()?.join(name))
+}
+
+/// Runtimes do PortMaster que um port monta (runtime="mono-6.12.0.122" → PortMaster/libs/<nome>.squashfs).
+pub fn port_runtimes(script: &Path) -> Vec<PathBuf> {
+    let Ok(txt) = std::fs::read_to_string(script) else { return Vec::new() };
+    let Some(libs) = script.parent().map(|p| p.join("PortMaster").join("libs")) else { return Vec::new() };
+    txt.lines().filter_map(|l| l.trim().strip_prefix("runtime=")).map(|r| r.trim_matches(|c| c == '"' || c == '\'').to_string())
+        .filter(|r| !r.is_empty() && !r.contains(['$', '/']) && !r.contains(".."))
+        .map(|r| libs.join(format!("{r}.squashfs"))).filter(|p| p.is_file()).collect()
+}
+
 /// Capa de um port: a imagem que o PortMaster põe na pasta do jogo (GAMEDIR do script).
 #[cfg(feature = "kms")]
 fn port_cover(data: &Path, g: &Game) {
@@ -358,13 +378,8 @@ fn port_cover(data: &Path, g: &Game) {
     let dir = if g.path == PORTMASTER {
         PathBuf::from("/roms/ports/PortMaster")
     } else {
-        let Ok(txt) = std::fs::read_to_string(&g.path) else { return };
-        let Some(gd) = txt.lines().find_map(|l| l.trim().strip_prefix("GAMEDIR=")) else { return };
-        let gd = gd.trim_matches(|c| c == '"' || c == '\'');
-        let Some(i) = gd.find("/ports/") else { return };
-        let name = gd[i + 7..].split('/').next().unwrap_or("");
-        if name.is_empty() || name.contains('$') { return; }
-        Path::new(&g.path).parent().map(|p| p.join(name)).unwrap_or_default()
+        let Some(d) = port_gamedir(Path::new(&g.path)) else { return };
+        d
     };
     for n in ["cover.png", "screenshot.png", "Cover.png", "Screenshot.png"] {
         let src = dir.join(n);

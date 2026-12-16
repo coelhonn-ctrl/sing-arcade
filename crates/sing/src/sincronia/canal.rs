@@ -5,6 +5,7 @@
 //!   2. quem recebe manda a chave pública dele
 //!   3. quem conecta revela a chave; o outro confere com o resumo
 //!   4. os dois calculam o segredo (X25519) e, dele, um código de 6 dígitos
+//!
 //! O compromisso do passo 1 impede um intruso no meio de escolher chaves até os códigos
 //! baterem: ele teria uma chance em um milhão. As pessoas conferem o código nas duas telas.
 //! Depois disso, tudo vai cifrado com ChaCha20-Poly1305 (uma chave por sentido, contador
@@ -114,7 +115,7 @@ fn codigo_de(k: &[u8; 32]) -> String {
 
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 fn de_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 { return None; }
+    if !s.len().is_multiple_of(2) { return None; }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
@@ -126,7 +127,7 @@ fn chaves() -> io::Result<(EphemeralPrivateKey, Vec<u8>)> {
 }
 
 fn segredo(sk: EphemeralPrivateKey, pk_outro: &[u8]) -> io::Result<Vec<u8>> {
-    agree_ephemeral(sk, &UnparsedPublicKey::new(&X25519, pk_outro), erro("chave do outro aparelho inválida"), |s| Ok(s.to_vec()))
+    agree_ephemeral(sk, UnparsedPublicKey::new(&X25519, pk_outro), erro("chave do outro aparelho inválida"), |s| Ok(s.to_vec()))
 }
 
 /// Bytes aleatórios (identificador da sessão de descoberta).

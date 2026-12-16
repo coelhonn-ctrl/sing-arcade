@@ -228,7 +228,7 @@ impl Frontend for Fe<'_> {
                 let (x, y, down) = self.s.touch.pointer;
                 match id { 0 => x as i16, 1 => y as i16, 2 => (down && !self.s.menu.open) as i16, _ => 0 }
             }
-            ffi::DEVICE_MOUSE if port == 0 && !self.s.menu.open => if id == 2 { self.s.touch.pointer.2 as i16 } else { 0 },
+            ffi::DEVICE_MOUSE if port == 0 && !self.s.menu.open && id == 2 => self.s.touch.pointer.2 as i16,
             _ => 0,
         }
     }
@@ -274,7 +274,7 @@ impl Player {
         let a = parse_args(args, &p.paths.data);
         let saves = Saves::new(&a.saves, &a.states, a.rom.as_deref());
         let mut s = St {
-            touch: TouchPad::new(&a.sys, a.touch_opacity, a.touch_size, a.vibrate, a.accent),
+            touch: TouchPad::new(&a.sys, a.touch_opacity, a.touch_size, a.accent),
             menu: Menu::new(a.accent, &a.title, &a.console, ""),
             args: a, video: Video::default(), audio: None, ring: Ring::new(), gfx: None, keys: [false; 16], saves,
             running: true, paused: false, ff: false, frames: 0, started: 0.0, paused_time: 0.0, bg_since: None, auto_t: 0.0, autosave_on: false, auto_protegido: false, window_ok: false, background: false,
@@ -306,6 +306,15 @@ impl Player {
             Err(e) => { s.error = Some(("core", format!("Não consegui abrir o núcleo: {e}"))); None }
         };
         Player { core, s }
+    }
+
+    /// O mesmo que `ctx`, sem prender o empréstimo de `self`: o menu (que também mora em `self`)
+    /// precisa ser mexido enquanto lê o contexto.
+    fn detached_ctx<'a>(&self) -> Ctx<'a> {
+        let ctx = self.ctx();
+        let opts_ptr: *const [sing_libretro::options::CoreOpt] = ctx.opts;
+        // as opções moram no núcleo, que não é trocado nem solto enquanto o menu usa o contexto
+        Ctx { opts: unsafe { &*opts_ptr }, disc_count: ctx.disc_count, disc_index: ctx.disc_index, disc_labels: ctx.disc_labels, slot_exists: ctx.slot_exists, session_s: ctx.session_s }
     }
 
     fn ctx(&self) -> Ctx<'_> {
@@ -459,28 +468,17 @@ impl Player {
                 if ok { self.s.menu.close(now); self.resume(p); }
             }
             Action::Load(slot) => {
-                let ok = match self.core.as_mut() { Some(c) => self.s.saves.clone().state_load(c, &mut Fe { p, s: &mut self.s }, slot), None => false };
-                if ok { if let Some(a) = self.s.ach.as_mut() { a.reset(); } }
+                let ok = self.load_state(p, slot);
                 self.s.menu.toast(&if ok { format!("Estado do espaço {} carregado", slot + 1) } else { format!("Não deu para carregar o espaço {}", slot + 1) }, 2.5, now);
-                if ok { if let Some(a) = self.s.audio.as_mut() { a.clear(); } self.s.menu.close(now); self.resume(p); }
+                if ok { self.s.menu.close(now); self.resume(p); }
             }
             Action::ContinueAuto => {
-                let ok = match self.core.as_mut() { Some(c) => self.s.saves.clone().state_load(c, &mut Fe { p, s: &mut self.s }, -1), None => false };
-                if ok { self.s.auto_protegido = false; if let Some(a) = self.s.ach.as_mut() { a.reset(); } if let Some(a) = self.s.audio.as_mut() { a.clear(); } }
+                let ok = self.load_state(p, -1);
+                if ok { self.s.auto_protegido = false; }
                 self.s.menu.toast(if ok { "Continuando do salvamento automático" } else { "Não deu para abrir o salvamento automático" }, 2.5, now);
                 self.resume(p);
             }
-            Action::AutoSave => {
-                self.s.autosave_on = !self.s.autosave_on;
-                self.s.menu.autosave = Some(self.s.autosave_on);
-                self.s.auto_t = now;
-                let rom = self.s.args.rom.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-                let mut v = autosave_off_list(&p.paths.data);
-                v.retain(|x| x != &rom);
-                if !self.s.autosave_on && !rom.is_empty() { v.push(rom); }
-                let _ = sing_libretro::gravar_atomico(&p.paths.data.join(AUTOSAVE_OFF), v.iter().map(|x| format!("{x}\n")).collect::<String>().as_bytes());
-                self.s.menu.toast(if self.s.autosave_on { "Salvamento automático ligado neste jogo" } else { "Salvamento automático desligado neste jogo" }, 2.5, now);
-            }
+            Action::AutoSave => self.toggle_autosave(p, now),
             Action::Reset => {
                 if let Some(c) = self.core.as_mut() { c.reset(&mut Fe { p, s: &mut self.s }); }
                 if let Some(a) = self.s.ach.as_mut() { a.reset(); }
@@ -488,32 +486,60 @@ impl Player {
                 self.resume(p);
             }
             Action::Quit => { self.s.running = false; self.s.exit_reason = "user"; }
-            Action::Disc(i) => {
-                if let Some(d) = self.core.as_ref().and_then(|c| c.disk()) {
-                    unsafe {
-                        if let Some(f) = d.set_eject_state { f(true); }
-                        if let Some(f) = d.set_image_index { f(i); }
-                        if let Some(f) = d.set_eject_state { f(false); }
-                    }
-                    self.s.menu.toast(&format!("Disco {} inserido", i + 1), 2.5, now);
-                }
-            }
+            Action::Disc(i) => self.insert_disc(i, now),
             Action::Cycle(idx, dir) => { if let Some(c) = self.core.as_mut() { c.state().opts.cycle(idx, dir); } }
-            Action::TouchSize(d) => {
-                let v = self.s.touch.size + if d == 0 { 20 } else { d.signum() * 10 };
-                let v = if v > 160 { if d == 0 { 70 } else { 160 } } else { v.max(70) };
-                self.s.touch.size = v;
-                self.s.args.touch_size = v;
-                self.s.menu.touch_size = Some(v);
-                // grava já na configuração da central (vale para os próximos jogos, mesmo se o app fechar)
-                let cfg = p.paths.data.join("central.cfg");
-                if let Ok(t) = std::fs::read_to_string(&cfg) {
-                    let mut out: String = t.lines().filter(|l| !l.starts_with("touch_size=")).map(|l| format!("{l}\n")).collect();
-                    out += &format!("touch_size={v}\n");
-                    let _ = sing_libretro::gravar_atomico(&cfg, out.as_bytes());
-                }
-            }
+            Action::TouchSize(d) => self.change_touch_size(p, d),
             Action::SaveOptions => { if let Some(c) = self.core.as_ref() { c.save_options(); } }
+        }
+    }
+
+    /// Carrega um estado (-1 = o automático); deu certo, as conquistas e o som recomeçam dali.
+    fn load_state(&mut self, p: &mut Plat, slot: i32) -> bool {
+        let ok = match self.core.as_mut() { Some(c) => self.s.saves.clone().state_load(c, &mut Fe { p, s: &mut self.s }, slot), None => false };
+        if ok {
+            if let Some(a) = self.s.ach.as_mut() { a.reset(); }
+            if let Some(a) = self.s.audio.as_mut() { a.clear(); }
+        }
+        ok
+    }
+
+    /// Liga ou desliga o salvamento automático só deste jogo (lista guardada em AUTOSAVE_OFF).
+    fn toggle_autosave(&mut self, p: &mut Plat, now: f64) {
+        self.s.autosave_on = !self.s.autosave_on;
+        self.s.menu.autosave = Some(self.s.autosave_on);
+        self.s.auto_t = now;
+        let rom = self.s.args.rom.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut v = autosave_off_list(&p.paths.data);
+        v.retain(|x| x != &rom);
+        if !self.s.autosave_on && !rom.is_empty() { v.push(rom); }
+        let _ = sing_libretro::gravar_atomico(&p.paths.data.join(AUTOSAVE_OFF), v.iter().map(|x| format!("{x}\n")).collect::<String>().as_bytes());
+        self.s.menu.toast(if self.s.autosave_on { "Salvamento automático ligado neste jogo" } else { "Salvamento automático desligado neste jogo" }, 2.5, now);
+    }
+
+    /// Troca o disco como num console: abre a bandeja, troca, fecha.
+    fn insert_disc(&mut self, i: u32, now: f64) {
+        let Some(d) = self.core.as_ref().and_then(|c| c.disk()) else { return };
+        unsafe {
+            if let Some(f) = d.set_eject_state { f(true); }
+            if let Some(f) = d.set_image_index { f(i); }
+            if let Some(f) = d.set_eject_state { f(false); }
+        }
+        self.s.menu.toast(&format!("Disco {} inserido", i + 1), 2.5, now);
+    }
+
+    /// `d` = 0 dá a volta (+20, depois do máximo volta ao mínimo); ±1 anda 10 e para nos limites.
+    fn change_touch_size(&mut self, p: &mut Plat, d: i32) {
+        let v = self.s.touch.size + if d == 0 { 20 } else { d.signum() * 10 };
+        let v = if v > 160 { if d == 0 { 70 } else { 160 } } else { v.max(70) };
+        self.s.touch.size = v;
+        self.s.args.touch_size = v;
+        self.s.menu.touch_size = Some(v);
+        // grava já na configuração da central (vale para os próximos jogos, mesmo se o app fechar)
+        let cfg = p.paths.data.join("central.cfg");
+        if let Ok(t) = std::fs::read_to_string(&cfg) {
+            let mut out: String = t.lines().filter(|l| !l.starts_with("touch_size=")).map(|l| format!("{l}\n")).collect();
+            out += &format!("touch_size={v}\n");
+            let _ = sing_libretro::gravar_atomico(&cfg, out.as_bytes());
         }
     }
 
@@ -576,11 +602,7 @@ impl Player {
         self.s.last_draw = now;
         let core_av = self.core.as_ref().map(|c| c.av()).unwrap_or_default();
         let rot = self.core.as_ref().map(|c| c.st().rotation).unwrap_or(0);
-        let ctx_data = self.ctx();
-        // pega o que o desenho do menu precisa sem segurar o empréstimo de self
-        let opts_ptr: *const [sing_libretro::options::CoreOpt] = ctx_data.opts;
-        let ctx2 = Ctx { opts: unsafe { &*opts_ptr }, disc_count: ctx_data.disc_count, disc_index: ctx_data.disc_index, disc_labels: ctx_data.disc_labels.clone(), slot_exists: ctx_data.slot_exists, session_s: ctx_data.session_s };
-        drop(ctx_data);
+        let ctx2 = self.detached_ctx();
         let show_touch = p.is_touch_device() && (self.s.last_pad_t < 0.0 || self.s.last_touch_t > self.s.last_pad_t) && !self.s.menu.open;
         let (fps_on, fps_shown) = (self.s.args.fps, self.s.fps_shown);
         self.with_ui(p, |s, p| {
@@ -615,7 +637,7 @@ impl Player {
         }
         self.core = None;
         p.close_audio();
-        let (kind, msg) = self.s.error.clone().map(|(k, m)| (k, m)).unwrap_or(("", String::new()));
+        let (kind, msg) = self.s.error.clone().unwrap_or(("", String::new()));
         let rom = self.s.args.rom.as_ref().map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
         let json = format!("{{\"path\":\"{}\",\"seconds\":{secs:.1},\"reason\":\"{}\",\"frames\":{},\"errorKind\":\"{kind}\",\"error\":\"{}\"}}",
             json_escape(&rom), if kind.is_empty() { self.s.exit_reason } else { "error" }, self.s.frames, json_escape(&msg));
@@ -668,10 +690,7 @@ impl Screen for Player {
             _ => {}
         }
         if was_open {
-            let ctx = self.ctx();
-            let opts_ptr: *const [sing_libretro::options::CoreOpt] = ctx.opts;
-            let ctx2 = Ctx { opts: unsafe { &*opts_ptr }, disc_count: ctx.disc_count, disc_index: ctx.disc_index, disc_labels: ctx.disc_labels.clone(), slot_exists: ctx.slot_exists, session_s: ctx.session_s };
-            drop(ctx);
+            let ctx2 = self.detached_ctx();
             if let Some(a) = self.s.menu.event(e, &ctx2, now) { self.do_action(p, a); }
             return;
         }
@@ -695,10 +714,7 @@ impl Screen for Player {
         self.s.combo_latch = combo;
         if self.s.menu.open {
             let now = p.now();
-            let ctx = self.ctx();
-            let opts_ptr: *const [sing_libretro::options::CoreOpt] = ctx.opts;
-            let ctx2 = Ctx { opts: unsafe { &*opts_ptr }, disc_count: ctx.disc_count, disc_index: ctx.disc_index, disc_labels: ctx.disc_labels.clone(), slot_exists: ctx.slot_exists, session_s: ctx.session_s };
-            drop(ctx);
+            let ctx2 = self.detached_ctx();
             let a = self.s.menu.tick(&ctx2, now);
             self.do_action(p, a);
         } else if self.s.paused && !self.s.menu.open {
@@ -707,18 +723,7 @@ impl Screen for Player {
         if !self.s.paused {
             let runs = if self.s.ff { 3 } else { 1 };
             for _ in 0..runs { self.run_frame(p); }
-            if self.s.autosave_on && self.s.started_video && !self.s.paused {
-                let now = p.now();
-                if self.s.auto_t == 0.0 { self.s.auto_t = now; }
-                if now - self.s.auto_t > AUTOSAVE_EVERY {
-                    self.s.auto_t = now;
-                    if let Some(c) = self.core.as_mut() {
-                        self.s.saves.sram_save(c, true);
-                        // 5 minutos jogando desde que abriu do começo: agora este é o progresso que vale
-                        if self.s.saves.clone().state_save(c, &mut Fe { p, s: &mut self.s }, -1).is_some() { self.s.auto_protegido = false; }
-                    }
-                }
-            }
+            if self.s.autosave_on && self.s.started_video && !self.s.paused { self.autosave_tick(p); }
         }
         if !self.s.running { return self.finish(p); }
         self.present(p);
@@ -737,18 +742,7 @@ impl Screen for Player {
         }
         let fps = self.core.as_ref().map(|c| c.av().timing.fps).filter(|f| *f > 0.0).unwrap_or(60.0);
         if self.s.pacing_vsync {
-            // confere se a tela segura mesmo o ritmo; se não, passa para o relógio
-            self.s.check_frames += 1;
-            if !self.s.vsync_checked && t - self.s.check_start > 2.0 {
-                let measured = self.s.check_frames as f64 / (t - self.s.check_start);
-                self.s.vsync_checked = true;
-                if measured > fps * 1.08 || measured < fps * 0.85 {
-                    sing_libretro::log(&format!("vsync não segura o ritmo ({measured:.1} quadros/s); usando relógio"));
-                    self.s.pacing_vsync = false;
-                    self.s.swap_n = 0;
-                    p.swap_interval(0);
-                }
-            }
+            self.check_vsync(p, t, fps);
             self.s.next = t;
             return Flow::Poll;
         }
@@ -762,6 +756,33 @@ impl Screen for Player {
 }
 
 impl Player {
+    /// A cada AUTOSAVE_EVERY jogando: grava a bateria e o estado automático.
+    fn autosave_tick(&mut self, p: &mut Plat) {
+        let now = p.now();
+        if self.s.auto_t == 0.0 { self.s.auto_t = now; }
+        if now - self.s.auto_t <= AUTOSAVE_EVERY { return; }
+        self.s.auto_t = now;
+        if let Some(c) = self.core.as_mut() {
+            self.s.saves.sram_save(c, true);
+            // 5 minutos jogando desde que abriu do começo: agora este é o progresso que vale
+            if self.s.saves.clone().state_save(c, &mut Fe { p, s: &mut self.s }, -1).is_some() { self.s.auto_protegido = false; }
+        }
+    }
+
+    /// Confere (uma vez, depois de 2 s) se a tela segura mesmo o ritmo do jogo; se não, passa para o relógio.
+    fn check_vsync(&mut self, p: &mut Plat, t: f64, fps: f64) {
+        self.s.check_frames += 1;
+        if self.s.vsync_checked || t - self.s.check_start <= 2.0 { return; }
+        let measured = self.s.check_frames as f64 / (t - self.s.check_start);
+        self.s.vsync_checked = true;
+        if measured > fps * 1.08 || measured < fps * 0.85 {
+            sing_libretro::log(&format!("vsync não segura o ritmo ({measured:.1} quadros/s); usando relógio"));
+            self.s.pacing_vsync = false;
+            self.s.swap_n = 0;
+            p.swap_interval(0);
+        }
+    }
+
     fn toggle_ff(&mut self, p: &mut Plat) {
         self.s.ff = !self.s.ff;
         let now = p.now();

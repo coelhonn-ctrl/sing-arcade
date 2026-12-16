@@ -147,7 +147,7 @@ pub fn hash_path(console: u32, path: &str) -> Option<String> {
         for i in 0..z.len() {
             let Ok(e) = z.by_index(i) else { continue };
             if e.is_dir() || e.size() > (64 << 20) { continue; }
-            if best.map_or(true, |(_, sz)| sz < e.size()) { best = Some((i, e.size())); }
+            if best.is_none_or(|(_, sz)| sz < e.size()) { best = Some((i, e.size())); }
         }
         let best = best.map(|b| b.0);
         let mut e = z.by_index(best?).ok()?;

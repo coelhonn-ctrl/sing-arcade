@@ -250,7 +250,7 @@ unsafe extern "C" fn environment_cb(cmd: c_uint, data: *mut c_void) -> bool {
         }
         env::SET_SUPPORT_NO_GAME => { h.support_no_game = *(data as *const bool); true }
         env::GET_LOG_INTERFACE => {
-            (*(data as *mut LogCallback)).log = std::mem::transmute::<unsafe extern "C" fn(i32, *const c_char, ...), _>(sing_log_cb);
+            (*(data as *mut LogCallback)).log = sing_log_cb;
             true
         }
         env::GET_PERF_INTERFACE => {
@@ -468,8 +468,8 @@ impl Core {
             if e.is_dir() { continue; }
             let size = e.size();
             let ext = Path::new(e.name()).extension().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-            if self.accepts_ext(&ext) && best_valid.map_or(true, |(_, s)| size > s) { best_valid = Some((i, size)); }
-            if best_any.map_or(true, |(_, s)| size > s) { best_any = Some((i, size)); }
+            if self.accepts_ext(&ext) && best_valid.is_none_or(|(_, s)| size > s) { best_valid = Some((i, size)); }
+            if best_any.is_none_or(|(_, s)| size > s) { best_any = Some((i, size)); }
         }
         let (idx, _) = best_valid.or(best_any).ok_or("zip vazio")?;
         let mut e = za.by_index(idx).map_err(|e| e.to_string())?;
@@ -543,7 +543,15 @@ impl Core {
         }
     }
 
-    pub fn save_ram(&self) -> Option<&mut [u8]> {
+    pub fn save_ram(&self) -> Option<&[u8]> {
+        unsafe {
+            let size = (self.get_memory_size)(MEMORY_SAVE_RAM);
+            let data = (self.get_memory_data)(MEMORY_SAVE_RAM) as *const u8;
+            if size == 0 || data.is_null() { None } else { Some(std::slice::from_raw_parts(data, size)) }
+        }
+    }
+
+    pub fn save_ram_mut(&mut self) -> Option<&mut [u8]> {
         unsafe {
             let size = (self.get_memory_size)(MEMORY_SAVE_RAM);
             let data = (self.get_memory_data)(MEMORY_SAVE_RAM) as *mut u8;

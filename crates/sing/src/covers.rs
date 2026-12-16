@@ -7,17 +7,23 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 struct Entry { tex: Option<Tex>, ready_at: f64, used: u64, missing: bool, pending: bool }
 
+/// Pedido à thread das capas: arquivo e tamanho máximo.
+type Pedido = (PathBuf, i32, i32);
+/// Resposta da thread: arquivo e a imagem já decodificada (pixels, largura, altura), se deu.
+type Decodificada = (PathBuf, Option<(Vec<u8>, i32, i32)>);
+
 pub struct Covers {
     map: HashMap<PathBuf, Entry>,
-    tx: Sender<(PathBuf, i32, i32)>,
-    rx: Receiver<(PathBuf, Option<(Vec<u8>, i32, i32)>)>,
+    tx: Sender<Pedido>,
+    rx: Receiver<Decodificada>,
     tick: u64,
     pub max_loaded: usize,
 }
 
 impl Covers {
+    #[allow(clippy::new_without_default)] // new() abre a thread das capas: não é um valor padrão barato
     pub fn new() -> Covers {
-        let (tx, wrx) = channel::<(PathBuf, i32, i32)>();
+        let (tx, wrx) = channel::<Pedido>();
         let (wtx, rx) = channel();
         let _ = std::thread::Builder::new().name("capas".into()).stack_size(256 * 1024).spawn(move || {
             while let Ok((p, w, h)) = wrx.recv() {

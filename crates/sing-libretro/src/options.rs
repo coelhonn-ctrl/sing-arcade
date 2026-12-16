@@ -109,6 +109,9 @@ impl Options {
         }
     }
 
+    /// # Safety
+    /// `opts` precisa ser nulo ou apontar para o que o núcleo passou no SET_CORE_OPTIONS*/SET_VARIABLES,
+    /// válido durante a chamada, com a lista terminando numa entrada de `key` nulo.
     pub unsafe fn register_v2(&mut self, opts: *const CoreOptionsV2) {
         if opts.is_null() || (*opts).definitions.is_null() { return; }
         let mut d = (*opts).definitions;
@@ -132,6 +135,9 @@ impl Options {
         }
     }
 
+    /// # Safety
+    /// `d` precisa ser nulo ou apontar para o que o núcleo passou no SET_CORE_OPTIONS*/SET_VARIABLES,
+    /// válido durante a chamada, com a lista terminando numa entrada de `key` nulo.
     pub unsafe fn register_v1(&mut self, mut d: *const CoreOptionDefinition) {
         while !d.is_null() && !(*d).key.is_null() {
             let def = &*d;
@@ -147,6 +153,10 @@ impl Options {
     }
 
     /// Traduções: troca descrições e rótulos pelos do idioma local, quando o núcleo manda.
+    ///
+    /// # Safety
+    /// `d` precisa ser nulo ou apontar para o que o núcleo passou no SET_CORE_OPTIONS*/SET_VARIABLES,
+    /// válido durante a chamada, com a lista terminando numa entrada de `key` nulo.
     pub unsafe fn localize_v1(&mut self, mut d: *const CoreOptionDefinition) {
         while !d.is_null() && !(*d).key.is_null() {
             let def = &*d;
@@ -160,6 +170,9 @@ impl Options {
         }
     }
 
+    /// # Safety
+    /// `local` precisa ser nulo ou apontar para o que o núcleo passou no SET_CORE_OPTIONS*/SET_VARIABLES,
+    /// válido durante a chamada, com a lista terminando numa entrada de `key` nulo.
     pub unsafe fn localize_v2(&mut self, local: *const CoreOptionsV2) {
         if local.is_null() || (*local).definitions.is_null() { return; }
         let mut d = (*local).definitions;
@@ -193,6 +206,10 @@ impl Options {
     }
 
     /// Formato antigo: "Descrição; valor1|valor2|valor3" (o primeiro é o padrão).
+    ///
+    /// # Safety
+    /// `v` precisa ser nulo ou apontar para o que o núcleo passou no SET_CORE_OPTIONS*/SET_VARIABLES,
+    /// válido durante a chamada, com a lista terminando numa entrada de `key` nulo.
     pub unsafe fn register_legacy(&mut self, mut v: *const Variable) {
         while !v.is_null() && !(*v).key.is_null() {
             let key = cstr((*v).key);

@@ -6,6 +6,8 @@ Partição SING (esta): sistema. Não apague KERNEL, SYSTEM, boot.scr nem as pas
 
 Partição SING_DADOS (a outra, exFAT, abre em qualquer PC):
   roms/<console>/   seus jogos (nes, snes, megadrive, gba, gb, gbc, psx, n64, psp, nds, ...)
+  roms/ports/       ports do PortMaster e de lojas da comunidade (aparecem em "Ports")
+  roms/tools/       o "Tools" do dArkOS/ArkOS: apps de lojas como a R36S Store (também em "Ports")
   bios/             arquivos de BIOS
   saves/ estados/   jogos salvos
   .sing/            configurações e registros (sing-init.log, sing-arcade.log)
