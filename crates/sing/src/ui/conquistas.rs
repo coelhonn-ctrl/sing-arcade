@@ -97,6 +97,7 @@ impl Central {
         g.ring(cx + r * 0.78, cy - r * 0.5, r * 0.3, r * 0.14, c, a);
     }
 
+    #[allow(clippy::too_many_arguments)] // desenho: coordenadas soltas, como no Gfx
     fn arc(g: &mut Gfx, cx: f32, cy: f32, r: f32, th: f32, frac: f32, c: u32, a: f32) {
         let n = (64.0 * frac).ceil().max(1.0) as usize;
         let (ri, ro) = (r - th / 2.0, r + th / 2.0);
@@ -107,6 +108,7 @@ impl Central {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // desenho: coordenadas soltas, como no Gfx
     fn bar(g: &mut Gfx, x: f32, y: f32, w: f32, h: f32, parts: &[(u32, f32)], gap: f32, a: f32) {
         let total: f32 = parts.iter().map(|p| p.1).sum();
         if total <= 0.0 { g.rect(x, y, w, h, LINE, a); return; }

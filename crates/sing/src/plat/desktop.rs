@@ -572,7 +572,7 @@ fn vigiar(args: &[String]) {
                     (_, Some(11)) => "erro de memória no núcleo".to_string(),
                     (_, Some(n)) => format!("sinal {n}"),
                     // no Windows o travamento vem como código de exceção (0xC0000005 = acesso inválido)
-                    (Some(c), _) if c < 0 || c > 0xFFFF => format!("código {:#X}", c as u32),
+                    (Some(c), _) if !(0..=0xFFFF).contains(&c) => format!("código {:#X}", c as u32),
                     (Some(c), _) => format!("código {c}"),
                     (None, None) => "fechado pelo sistema".into(),
                 }
@@ -593,45 +593,45 @@ fn vigiar(args: &[String]) {
     if let Err(e) = c.spawn() { log_line(&format!("não reabri a central: {e}")); }
 }
 
-pub fn run(make: MakeScreen) {
-    sing_libretro::set_logger(log_line);
-    let todos: Vec<String> = std::env::args().skip(1).collect();
-    if todos.first().map(String::as_str) == Some("--vigiar") { vigiar(&todos[1..]); return; }
-    mesa::setup();
-    let all: Vec<String> = std::env::args().skip(1).collect();
+/// Opções da linha de comando: as de teste da central e, depois de `--jogo`, os argumentos do jogo.
+fn ler_argumentos(all: &[String]) -> (DesktopOpts, Option<Vec<String>>) {
     let mut opts = DesktopOpts::default();
     let mut game_args: Option<Vec<String>> = None;
     let mut i = 0;
     while i < all.len() {
         match all[i].as_str() {
             "--jogo" => { game_args = Some(all[i + 1..].to_vec()); break; }
-            "--janela" => {
-                if let Some((w, h)) = all.get(i + 1).and_then(|s| s.split_once('x')) {
-                    opts.window_size = w.parse().ok().zip(h.parse().ok());
-                }
-                i += 1;
-            }
-            "--quadros" => { opts.frames = all.get(i + 1).and_then(|s| s.parse().ok()); i += 1; }
             "--segundos" => { opts.seconds = all.get(i + 1).and_then(|s| s.parse().ok()); i += 1; }
-            "--captura" => { opts.screenshot = all.get(i + 1).map(PathBuf::from); i += 1; }
             "--tela-cheia" => opts.fullscreen = true,
-            _ => {}
+            a => if opcao_herdavel(&mut opts, a, all.get(i + 1)) { i += 1; },
         }
         i += 1;
     }
     // o jogo herda as opções de teste da central (janela, quadros) quando vierem depois de --jogo
-    if let Some(g) = game_args.as_mut() {
-        let mut k = 0;
-        while k < g.len() {
-            match g[k].as_str() {
-                "--janela" => { if let Some((w, h)) = g.get(k + 1).and_then(|s| s.split_once('x')) { opts.window_size = w.parse().ok().zip(h.parse().ok()); } }
-                "--quadros" => { opts.frames = g.get(k + 1).and_then(|s| s.parse().ok()); }
-                "--captura" => { opts.screenshot = g.get(k + 1).map(PathBuf::from); }
-                _ => {}
-            }
-            k += 1;
-        }
+    if let Some(g) = &game_args {
+        for (k, a) in g.iter().enumerate() { opcao_herdavel(&mut opts, a, g.get(k + 1)); }
     }
+    (opts, game_args)
+}
+
+/// `--janela LxA`, `--quadros N` e `--captura arquivo`, que valem tanto para a central quanto para o jogo.
+/// Devolve se `nome` era uma delas (o valor é o argumento seguinte).
+fn opcao_herdavel(opts: &mut DesktopOpts, nome: &str, valor: Option<&String>) -> bool {
+    match nome {
+        "--janela" => { if let Some((w, h)) = valor.and_then(|s| s.split_once('x')) { opts.window_size = w.parse().ok().zip(h.parse().ok()); } }
+        "--quadros" => opts.frames = valor.and_then(|s| s.parse().ok()),
+        "--captura" => opts.screenshot = valor.map(PathBuf::from),
+        _ => return false,
+    }
+    true
+}
+
+pub fn run(make: MakeScreen) {
+    sing_libretro::set_logger(log_line);
+    let todos: Vec<String> = std::env::args().skip(1).collect();
+    if todos.first().map(String::as_str) == Some("--vigiar") { vigiar(&todos[1..]); return; }
+    mesa::setup();
+    let (opts, game_args) = ler_argumentos(&todos);
     let el = match EventLoop::new() { Ok(e) => e, Err(e) => { log_line(&format!("sem sistema de janelas: {e}")); return; } };
     let mut r = Runner { plat: None, screen: None, make, game_args, opts, frames: 0, exit_launch: None };
     let _ = el.run_app(&mut r);
@@ -689,4 +689,19 @@ mod mesa {
     pub fn setup() {}
     #[cfg(not(windows))]
     pub fn relaunch() -> bool { false }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn argumentos() {
+        let a: Vec<String> = "--janela 800x600 --tela-cheia --quadros 5 --jogo --rom x.sfc --captura a.png".split(' ').map(String::from).collect();
+        let (o, jogo) = ler_argumentos(&a);
+        assert_eq!(o.window_size, Some((800, 600)));
+        assert_eq!(o.frames, Some(5));
+        assert!(o.fullscreen);
+        assert_eq!(o.screenshot, Some(PathBuf::from("a.png")));
+        assert_eq!(jogo.unwrap(), vec!["--rom", "x.sfc", "--captura", "a.png"]);
+    }
 }

@@ -39,16 +39,12 @@ pub fn plataforma() -> &'static str {
 
 /// 0 iguais, 1 só o último número muda (ajuste), 2 versões diferentes de verdade.
 pub fn distancia(a: &str, b: &str) -> u8 {
-    let p = |v: &str| -> Vec<u32> { v.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() };
-    let (x, y) = (p(a), p(b));
-    if x == y { 0 } else if x.get(..2) == y.get(..2) { 1 } else { 2 }
+    let (x, y) = (crate::update::partes(a), crate::update::partes(b));
+    if x == y { 0 } else if x[..2] == y[..2] { 1 } else { 2 }
 }
 
-/// a é mais nova que b?
-pub fn mais_nova(a: &str, b: &str) -> bool {
-    let p = |v: &str| -> Vec<u32> { v.trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0)).collect() };
-    p(a) > p(b)
-}
+/// a é mais nova que b? (a mesma leitura de versão da atualização)
+pub use crate::update::mais_nova;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fase {
@@ -148,8 +144,8 @@ impl Sincronia {
         let (tx, rx) = channel();
         let parar = Arc::new(AtomicBool::new(false));
         let cancelar = Arc::new(AtomicBool::new(false));
-        let (s2, p2, c2) = (st.clone(), parar.clone(), cancelar.clone());
-        let _ = std::thread::Builder::new().name("sincronia".into()).stack_size(256 << 10).spawn(move || principal(nome, lugar, s2, rx, p2, c2));
+        let ctx = Contexto { nome, lugar, st: st.clone(), parar: parar.clone(), cancelar: cancelar.clone() };
+        let _ = std::thread::Builder::new().name("sincronia".into()).stack_size(256 << 10).spawn(move || principal(ctx, rx));
         Sincronia { st, tx, parar, cancelar }
     }
     pub fn cmd(&self, c: Cmd) { let _ = self.tx.send(c); }
@@ -170,7 +166,20 @@ fn ip_local() -> Option<IpAddr> {
 
 fn porta_tcp() -> u16 { std::env::var("SING_SINC_PORTA").ok().and_then(|v| v.parse().ok()).unwrap_or(PORTA) }
 
-fn principal(nome: String, lugar: Lugar, st: Arc<Mutex<Estado>>, rx: Receiver<Cmd>, parar: Arc<AtomicBool>, cancelar: Arc<AtomicBool>) {
+/// O que a thread da sincronização e cada sessão dela compartilham com a tela.
+struct Contexto {
+    /// nome deste aparelho, como aparece no outro
+    nome: String,
+    lugar: Lugar,
+    st: Arc<Mutex<Estado>>,
+    /// a tela fechou: tudo para
+    parar: Arc<AtomicBool>,
+    /// a pessoa cancelou a sessão (também no meio de um arquivo)
+    cancelar: Arc<AtomicBool>,
+}
+
+fn principal(ctx: Contexto, rx: Receiver<Cmd>) {
+    let Contexto { nome, st, parar, .. } = &ctx;
     let id = canal::aleatorio();
     let udp = UdpSocket::bind(("0.0.0.0", PORTA)).ok();
     let udp_envio = UdpSocket::bind("0.0.0.0:0").ok();
@@ -203,13 +212,13 @@ fn principal(nome: String, lugar: Lugar, st: Arc<Mutex<Estado>>, rx: Receiver<Cm
             }
         }
         match &udp {
-            Some(u) => if let Ok((n, de)) = u.recv_from(&mut buf) { anuncio(&st, &buf[..n], de, id); },
+            Some(u) => if let Ok((n, de)) = u.recv_from(&mut buf) { anuncio(st, &buf[..n], de, id); },
             None => std::thread::sleep(Duration::from_millis(120)),
         }
         st.lock().unwrap().vizinhos.retain(|v| v.visto.elapsed() < Duration::from_secs(6));
         if let Some(l) = &tcp {
             if let Ok((s, _)) = l.accept() {
-                if procurando { rodar_sessao(s, false, &nome, &lugar, &st, &rx, &parar, &cancelar); } else { drop(s); }
+                if procurando { rodar_sessao(s, false, &ctx, &rx); } else { drop(s); }
             }
         }
         loop {
@@ -217,7 +226,7 @@ fn principal(nome: String, lugar: Lugar, st: Arc<Mutex<Estado>>, rx: Receiver<Cm
                 Ok(Cmd::Conectar(a)) => {
                     st.lock().unwrap().fase = Fase::Conectando;
                     match TcpStream::connect_timeout(&a, Duration::from_secs(5)) {
-                        Ok(s) => rodar_sessao(s, true, &nome, &lugar, &st, &rx, &parar, &cancelar),
+                        Ok(s) => rodar_sessao(s, true, &ctx, &rx),
                         Err(e) => {
                             let por = match e.kind() {
                                 io::ErrorKind::ConnectionRefused => "a tela de sincronização não está aberta lá".to_string(),
@@ -253,8 +262,9 @@ fn anuncio(st: &Mutex<Estado>, b: &[u8], de: SocketAddr, id: u64) {
     }
 }
 
-fn rodar_sessao(s: TcpStream, ini: bool, nome: &str, lugar: &Lugar, st: &Arc<Mutex<Estado>>, rx: &Receiver<Cmd>, parar: &Arc<AtomicBool>, cancelar: &Arc<AtomicBool>) {
-    cancelar.store(false, Ordering::Relaxed);
+fn rodar_sessao(s: TcpStream, ini: bool, ctx: &Contexto, rx: &Receiver<Cmd>) {
+    let st = &ctx.st;
+    ctx.cancelar.store(false, Ordering::Relaxed);
     {
         let mut e = st.lock().unwrap();
         e.fase = Fase::Conectando; e.iniciador = ini; e.codigo.clear(); e.confirmei = false; e.outro = Outro::default(); e.plano = None;
@@ -262,7 +272,7 @@ fn rodar_sessao(s: TcpStream, ini: bool, nome: &str, lugar: &Lugar, st: &Arc<Mut
         e.resumo = Resumo::default(); e.vizinhos.clear();
     }
     let fim_sessao = Arc::new(AtomicBool::new(false));
-    let r = Sessao::nova(s, ini, nome, lugar.clone(), st.clone(), parar.clone(), cancelar.clone(), fim_sessao.clone()).and_then(|mut x| x.rodar(rx));
+    let r = Sessao::nova(s, ini, ctx, fim_sessao.clone()).and_then(|mut x| x.rodar(rx));
     fim_sessao.store(true, Ordering::Relaxed);
     let mut e = st.lock().unwrap();
     match r {
@@ -308,8 +318,30 @@ struct Sessao {
 
 fn txt(v: &[u8]) -> String { String::from_utf8_lossy(v).into_owned() }
 
+/// Lista de textos dentro de um JSON; o que não for texto fica de fora.
+fn lista_json(v: &serde_json::Value, k: &str) -> Vec<String> {
+    v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+/// G: a lista de jogos do outro aparelho, uma linha por jogo (sistema, título, tamanho).
+fn jogos_remotos(corpo: &[u8]) -> Vec<JogoRemoto> {
+    txt(corpo).lines().filter_map(|l| {
+        let c: Vec<&str> = l.split('\t').collect();
+        (c.len() >= 3).then(|| JogoRemoto { sys: crate::systems::by_id(c[0]), titulo: c[1].into(), tam: c[2].parse().unwrap_or(0) })
+    }).collect()
+}
+
+/// Um quadro D: número do arquivo e o pedaço.
+fn quadro_dado(id: &[u8; 4], pedaco: &[u8]) -> Vec<u8> {
+    let mut c = Vec::with_capacity(4 + pedaco.len());
+    c.extend_from_slice(id);
+    c.extend_from_slice(pedaco);
+    c
+}
+
 impl Sessao {
-    fn nova(mut s: TcpStream, ini: bool, nome: &str, lugar: Lugar, st: Arc<Mutex<Estado>>, parar: Arc<AtomicBool>, cancelar: Arc<AtomicBool>, fim: Arc<AtomicBool>) -> Result<Sessao, String> {
+    fn nova(mut s: TcpStream, ini: bool, ctx: &Contexto, fim: Arc<AtomicBool>) -> Result<Sessao, String> {
+        let (nome, lugar, st, parar, cancelar) = (&ctx.nome, ctx.lugar.clone(), ctx.st.clone(), ctx.parar.clone(), ctx.cancelar.clone());
         // no Windows (e nos BSD) a conexão aceita herda o "não bloqueante" de quem escuta: sem isto,
         // ler fica girando a CPU e mandar um pedaço grande falha com WouldBlock no meio
         s.set_nonblocking(false).map_err(|e| format!("Não deu para preparar a conexão: {e}"))?;
@@ -417,8 +449,8 @@ impl Sessao {
                     let mut e = self.e(); e.plano = None; e.fase = Fase::Pronto;
                 } else {
                     self.mandar(b'A', b"")?;
-                    let p = self.plano.clone().unwrap();
-                    self.comecar(!p.enviar)?;
+                    let enviar = self.plano.as_ref().is_some_and(|p| p.enviar);
+                    self.comecar(!enviar)?;
                 }
             }
             Cmd::PedirAtualizar => self.mandar(b'U', b"")?,
@@ -482,28 +514,9 @@ impl Sessao {
             b'K' => { self.remoto_ok = true; if self.local_ok && !self.pareado { self.pareou()?; } }
             b'X' => return Err(if corpo.is_empty() { "O outro aparelho cancelou.".into() } else { txt(corpo) }),
             b'U' => self.e().pediu_atualizar = true,
-            b'H' => {
-                let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
-                let lista = |k: &str| -> Vec<String> { v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
-                let mut e = self.e();
-                e.outro.sistemas = lista("sistemas");
-                e.outro.tipos = lista("tipos");
-                e.outro.wifi = v["wifi"].as_bool().unwrap_or(false);
-                e.outro.com_info = true;
-            }
-            b'G' => {
-                let j: Vec<JogoRemoto> = txt(corpo).lines().filter_map(|l| {
-                    let c: Vec<&str> = l.split('\t').collect();
-                    (c.len() >= 3).then(|| JogoRemoto { sys: crate::systems::by_id(c[0]), titulo: c[1].into(), tam: c[2].parse().unwrap_or(0) })
-                }).collect();
-                self.e().outro.jogos = j;
-            }
-            b'P' if !self.ini => {
-                let p = Plano::de_json(&txt(corpo)).ok_or("Plano inválido do outro aparelho.")?;
-                let mut e = self.e(); e.plano = Some(p.clone()); e.fase = Fase::Proposta;
-                drop(e);
-                self.plano = Some(p);
-            }
+            b'H' => self.recebeu_info(corpo),
+            b'G' => self.e().outro.jogos = jogos_remotos(corpo),
+            b'P' if !self.ini => self.recebeu_plano(corpo)?,
             b'Y' if self.ini => { let mut e = self.e(); e.fase = Fase::Pronto; e.plano = None; e.msg = "O outro aparelho recusou.".into(); }
             b'A' if self.ini => { let enviar = self.plano.as_ref().map(|p| p.enviar).unwrap_or(false); self.comecar(enviar)?; }
             b'M' => self.recebeu_manifesto(corpo)?,
@@ -511,17 +524,37 @@ impl Sessao {
             b'D' => self.dado(corpo)?,
             b'E' => self.fim_arquivo(corpo)?,
             b'F' => return self.fim_lista(),
-            b'R' => {
-                let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
-                let mut e = self.e();
-                e.resumo.copiados = v["copiados"].as_u64().unwrap_or(0) as u32;
-                e.resumo.iguais = v["iguais"].as_u64().unwrap_or(0) as u32;
-                e.resumo.falhas = v["falhas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                return Ok(true);
-            }
+            b'R' => { self.recebeu_relatorio(corpo); return Ok(true); }
             _ => {}
         }
         Ok(false)
+    }
+
+    /// H: o que o outro aparelho aceita receber (sistemas, tipos, redes Wi-Fi).
+    fn recebeu_info(&self, corpo: &[u8]) {
+        let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
+        let mut e = self.e();
+        e.outro.sistemas = lista_json(&v, "sistemas");
+        e.outro.tipos = lista_json(&v, "tipos");
+        e.outro.wifi = v["wifi"].as_bool().unwrap_or(false);
+        e.outro.com_info = true;
+    }
+
+    /// P: a proposta de quem conectou, que a pessoa daqui aceita ou recusa.
+    fn recebeu_plano(&mut self, corpo: &[u8]) -> Result<(), String> {
+        let p = Plano::de_json(&txt(corpo)).ok_or("Plano inválido do outro aparelho.")?;
+        { let mut e = self.e(); e.plano = Some(p.clone()); e.fase = Fase::Proposta; }
+        self.plano = Some(p);
+        Ok(())
+    }
+
+    /// R: o relatório final de quem recebeu.
+    fn recebeu_relatorio(&self, corpo: &[u8]) {
+        let v: serde_json::Value = serde_json::from_slice(corpo).unwrap_or_default();
+        let mut e = self.e();
+        e.resumo.copiados = v["copiados"].as_u64().unwrap_or(0) as u32;
+        e.resumo.iguais = v["iguais"].as_u64().unwrap_or(0) as u32;
+        e.resumo.falhas = lista_json(&v, "falhas");
     }
 
     /// Plano aceito. `mando`: este aparelho é a origem.
@@ -585,7 +618,7 @@ impl Sessao {
             self.e().atual = c.rel.clone();
             self.cur = Some((idx, r));
         }
-        let (_, r) = self.cur.as_mut().unwrap();
+        let Some((_, r)) = self.cur.as_mut() else { return Err("pedaço de arquivo que não foi pedido".into()) };
         r.escrever(&corpo[4..]).map_err(|e| format!("Não deu para gravar {}: {e}", r.c.rel))?;
         self.e().feito += (corpo.len() - 4) as u64;
         Ok(())
@@ -599,7 +632,7 @@ impl Sessao {
         h.copy_from_slice(&corpo[4..]);
         // arquivo vazio não manda pedaço nenhum
         if self.cur.as_ref().map(|c| c.0) != Some(idx) { self.dado(&corpo[..4])?; }
-        let (_, r) = self.cur.take().unwrap();
+        let Some((_, r)) = self.cur.take() else { return Err("fim de arquivo que não foi pedido".into()) };
         let (tipo, rel) = (r.c.tipo, r.c.rel.clone());
         match r.fechar(h, &self.antes) {
             Ok(Some(mem)) => { self.especiais.push((tipo, rel, mem)); self.falhou.remove(&idx); self.e().arqs_feitos += 1; }
@@ -666,11 +699,9 @@ impl Sessao {
     }
 
     // ---------- quem manda ----------
+    /// N: o outro pediu estes arquivos (e de onde continuar cada um); manda um por um e fecha a lista.
     fn mandar_arquivos(&mut self, corpo: &[u8]) -> Result<(), String> {
-        let pedidos: Vec<(usize, u64)> = txt(corpo).lines().filter_map(|l| {
-            let (a, b) = l.split_once('\t')?;
-            Some((a.parse().ok()?, b.parse().ok()?))
-        }).filter(|(i, d): &(usize, u64)| *i < self.itens.len() && *d <= self.itens[*i].tam).collect();
+        let pedidos = self.ler_pedidos(corpo);
         {
             let mut e = self.e();
             if e.fase != Fase::Transferindo {
@@ -682,50 +713,59 @@ impl Sessao {
         }
         let mut buf = vec![0u8; PEDACO];
         for (idx, desde) in pedidos {
-            let it = self.itens[idx].clone();
-            self.e().atual = it.rel.clone();
-            let mut h = <sha2::Sha256 as sha2::Digest>::new();
-            let id = (idx as u32).to_be_bytes();
-            match &it.origem {
-                Origem::Mem(v) => {
-                    sha2::Digest::update(&mut h, v);
-                    let mut c = id.to_vec(); c.extend_from_slice(v);
-                    self.mandar(b'D', &c)?;
-                    self.e().feito += v.len() as u64;
-                }
-                Origem::Arquivo(p) => {
-                    let mut f = std::fs::File::open(p).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
-                    // o pedaço que o outro já tem entra no SHA-256 sem passar pela rede
-                    let mut lido = 0u64;
-                    while lido < desde {
-                        let k = f.read(&mut buf[..((desde - lido).min(PEDACO as u64)) as usize]).map_err(|e| e.to_string())?;
-                        if k == 0 { break; }
-                        sha2::Digest::update(&mut h, &buf[..k]);
-                        lido += k as u64;
-                    }
-                    let mut total = lido;
-                    loop {
-                        let k = f.read(&mut buf).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
-                        if k == 0 || total >= it.tam { break; }
-                        let k = k.min((it.tam - total) as usize);
-                        sha2::Digest::update(&mut h, &buf[..k]);
-                        let mut c = Vec::with_capacity(4 + k);
-                        c.extend_from_slice(&id);
-                        c.extend_from_slice(&buf[..k]);
-                        self.mandar(b'D', &c)?;
-                        total += k as u64;
-                        self.e().feito += k as u64;
-                        self.atender()?;
-                    }
-                }
-            }
-            let mut c = id.to_vec();
-            c.extend_from_slice(&sha2::Digest::finalize(h));
-            self.mandar(b'E', &c)?;
+            self.mandar_arquivo(idx, desde, &mut buf)?;
             let mut e = self.e(); e.arqs_feitos += 1; e.resumo.bytes = e.feito;
         }
         self.mandar(b'F', b"")?;
         Ok(())
+    }
+
+    /// Linhas "número\tdesde"; só valem itens que existem e posições dentro do arquivo.
+    fn ler_pedidos(&self, corpo: &[u8]) -> Vec<(usize, u64)> {
+        txt(corpo).lines().filter_map(|l| {
+            let (a, b) = l.split_once('\t')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        }).filter(|(i, d): &(usize, u64)| *i < self.itens.len() && *d <= self.itens[*i].tam).collect()
+    }
+
+    /// Manda os pedaços (D) de um item a partir de `desde` e o fim com o SHA-256 do arquivo inteiro (E).
+    fn mandar_arquivo(&mut self, idx: usize, desde: u64, buf: &mut [u8]) -> Result<(), String> {
+        let it = self.itens[idx].clone();
+        self.e().atual = it.rel.clone();
+        let mut h = <sha2::Sha256 as sha2::Digest>::new();
+        let id = (idx as u32).to_be_bytes();
+        match &it.origem {
+            Origem::Mem(v) => {
+                sha2::Digest::update(&mut h, v);
+                self.mandar(b'D', &quadro_dado(&id, v))?;
+                self.e().feito += v.len() as u64;
+            }
+            Origem::Arquivo(p) => {
+                let mut f = std::fs::File::open(p).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
+                // o pedaço que o outro já tem entra no SHA-256 sem passar pela rede
+                let mut lido = 0u64;
+                while lido < desde {
+                    let k = f.read(&mut buf[..((desde - lido).min(PEDACO as u64)) as usize]).map_err(|e| e.to_string())?;
+                    if k == 0 { break; }
+                    sha2::Digest::update(&mut h, &buf[..k]);
+                    lido += k as u64;
+                }
+                let mut total = lido;
+                loop {
+                    let k = f.read(buf).map_err(|e| format!("Não deu para ler {}: {e}", it.rel))?;
+                    if k == 0 || total >= it.tam { break; }
+                    let k = k.min((it.tam - total) as usize);
+                    sha2::Digest::update(&mut h, &buf[..k]);
+                    self.mandar(b'D', &quadro_dado(&id, &buf[..k]))?;
+                    total += k as u64;
+                    self.e().feito += k as u64;
+                    self.atender()?;
+                }
+            }
+        }
+        let mut c = id.to_vec();
+        c.extend_from_slice(&sha2::Digest::finalize(h));
+        self.mandar(b'E', &c)
     }
 
     /// No meio de um arquivo: confere se a pessoa cancelou ou se o outro saiu.
@@ -747,6 +787,14 @@ impl Sessao {
 mod tests {
     use super::*;
     use crate::library::Library;
+
+    #[test]
+    fn versoes() {
+        assert_eq!(distancia("0.6.1", "v0.6.1"), 0);
+        assert_eq!(distancia("0.6.1", "0.6.0"), 1);
+        assert_eq!(distancia("0.6.1", "0.5.9"), 2);
+        assert!(mais_nova("0.6.1", "0.6.0") && !mais_nova("0.6.0", "0.6.0"));
+    }
 
     fn esperar(s: &Sincronia, f: Fase) -> std::sync::MutexGuard<'_, Estado> {
         let t = Instant::now();
