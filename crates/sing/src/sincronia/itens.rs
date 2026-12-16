@@ -77,7 +77,9 @@ impl Lugar {
 pub struct Jogo { pub sys: usize, pub titulo: String, pub g: Game, pub arquivos: Vec<PathBuf>, pub tam: u64 }
 
 pub fn jogos_locais(lib: &Library) -> Vec<Jogo> {
-    let mut v: Vec<Jogo> = lib.data.lock().unwrap().games.iter().filter(|g| g.present).cloned().map(|g| {
+    let mut v: Vec<Jogo> = lib.data.lock().unwrap().games.iter()
+        // jogos das lojas e apps do celular não são arquivos: cada aparelho instala os seus
+        .filter(|g| g.present && !crate::systems::is_native(g.sys)).cloned().map(|g| {
         let arquivos = arquivos_do_jogo(Path::new(&g.path));
         let tam = arquivos.iter().map(|a| std::fs::metadata(a).map(|m| m.len()).unwrap_or(0)).sum();
         Jogo { sys: g.sys, titulo: g.title.clone(), g, arquivos, tam }

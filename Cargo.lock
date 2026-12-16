@@ -1012,6 +1012,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1962,7 +1968,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sing"
-version = "0.6.1"
+version = "0.6.4"
 dependencies = [
  "android-activity",
  "aws-lc-rs",
@@ -1973,6 +1979,7 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "jni 0.21.1",
+ "jpeg-decoder",
  "khronos-egl",
  "libc",
  "libloading",
@@ -2000,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "sing-gfx"
-version = "0.6.1"
+version = "0.6.4"
 dependencies = [
  "ab_glyph",
  "glow",
@@ -2008,14 +2015,14 @@ dependencies = [
 
 [[package]]
 name = "sing-init"
-version = "0.6.1"
+version = "0.6.4"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sing-libretro"
-version = "0.6.1"
+version = "0.6.4"
 dependencies = [
  "cc",
  "libloading",

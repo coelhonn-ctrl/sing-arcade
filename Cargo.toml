@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/sing-cheevos", "crates/sing-libretro", "crates/sing-gfx", "crates/sing", "crates/sing-init"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.4"
 edition = "2021"
 license = "uso-pessoal"
 

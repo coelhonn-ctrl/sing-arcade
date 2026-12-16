@@ -574,6 +574,9 @@ impl Plat {
     /// No Sing OS quem instala é o initramfs, ao ligar.
     pub fn install_update(&mut self, _path: &str) {}
     pub fn open_url(&self, _url: &str) {}
+    /// Sem lojas nem apps no portátil: os jogos são ROMs e ports.
+    pub fn abrir_nativo(&mut self, _alvo: &str) {}
+    pub fn jogos_instalados(&mut self, _capas: &std::path::Path) -> Vec<crate::instalados::Achado> { Vec::new() }
     pub fn toggle_fullscreen(&mut self) {}
     pub fn user_dir(&self) -> PathBuf { self.paths.user.clone() }
     pub fn take_redraw(&mut self) -> bool { std::mem::take(&mut self.redraw) }

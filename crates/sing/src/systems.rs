@@ -197,7 +197,23 @@ pub static SYSTEMS: &[SystemDef] = &[
     SystemDef { id: "ports", name: "Ports", maker: "PortMaster", gen: "PC PORTADO", year: 2020, accent: 0xF2A93B, folders: "ports|port|portmaster", exts: "sh",
         thumbs: "", bios: None, weight: 0, disc: false,
         cores: &[c("port", "PortMaster", true, "")] },
+    // Jogos do próprio aparelho: instalados pelas lojas do PC ou como app no celular.
+    // Não usam núcleo nem ROM: a central só abre (a loja ou o Android rodam o jogo).
+    SystemDef { id: "steam", name: "Steam", maker: "Valve", gen: "PC", year: 2003, accent: 0x66C0F4, folders: "steam", exts: "",
+        thumbs: "", bios: None, weight: 0, disc: false, cores: &[c(NATIVO, "Steam", true, "")] },
+    SystemDef { id: "gog", name: "GOG", maker: "GOG.com", gen: "PC", year: 2008, accent: 0xB96CFF, folders: "gog", exts: "",
+        thumbs: "", bios: None, weight: 0, disc: false, cores: &[c(NATIVO, "GOG", true, "")] },
+    SystemDef { id: "epic", name: "Epic Games", maker: "Epic", gen: "PC", year: 2018, accent: 0xE8E8E8, folders: "epic|epicgames", exts: "",
+        thumbs: "", bios: None, weight: 0, disc: false, cores: &[c(NATIVO, "Epic Games", true, "")] },
+    SystemDef { id: "android", name: "Jogos do celular", maker: "Android", gen: "CELULAR", year: 2008, accent: 0x3DDC84, folders: "android|apps", exts: "",
+        thumbs: "", bios: None, weight: 0, disc: false, cores: &[c(NATIVO, "Android", true, "")] },
 ];
+
+/// "Núcleo" dos jogos do próprio aparelho: não é libretro, quem roda é a loja ou o sistema.
+pub const NATIVO: &str = "nativo";
+
+/// Jogo instalado no aparelho (Steam, GOG, Epic, app do Android), não ROM.
+pub fn is_native(sys: usize) -> bool { SYSTEMS.get(sys).is_some_and(|s| s.cores.first().is_some_and(|c| c.id == NATIVO)) }
 
 /// Índice do sistema "Ports".
 pub fn ports_index() -> usize { SYSTEMS.iter().position(|s| s.id == "ports").unwrap_or(0) }

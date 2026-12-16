@@ -317,6 +317,8 @@ impl Central {
     fn core_installed(&self, id: &str) -> Option<PathBuf> {
         // ports não usam núcleo: quem roda é o script (bash do sistema)
         if id == "port" { return Some(PathBuf::from("/usr/bin/bash")); }
+        // jogos do próprio aparelho: quem roda é a loja ou o Android
+        if id == crate::systems::NATIVO { return Some(PathBuf::new()); }
         net::core_path(&self.data, &self.bundled, id)
     }
     fn core_embedded(&self, p: &std::path::Path) -> bool { p.starts_with(&self.bundled) }
@@ -377,11 +379,32 @@ impl Central {
     }
 
     // ---------- abrir jogo ----------
+    /// Jogo instalado no aparelho: a loja (Steam, Epic), o executável (GOG) ou o Android abrem.
+    /// O tempo jogado não dá para medir de fora; conta a sessão e "jogado agora" para os recentes.
+    fn launch_native(&mut self, p: &mut Plat, g: &Game) {
+        if g.abrir.is_empty() { self.show_toast("Este jogo não está mais instalado", 2.5); return; }
+        p.abrir_nativo(&g.abrir);
+        {
+            let mut d = self.lib.data.lock().unwrap();
+            if let Some(x) = d.games.iter_mut().find(|x| x.path == g.path) { x.sessions += 1; x.last_played = library::now(); }
+        }
+        self.lib.bump();
+        self.lib.save();
+        self.show_toast(&format!("Abrindo {}…", g.title), 2.5);
+    }
+
+    /// Procura jogos de novo. No celular, pega antes a lista de apps de jogo instalados (só a central fala com o Android).
+    fn procurar_jogos(&mut self, p: &mut Plat) {
+        let apps = if self.lib.settings().procurar_aparelho { p.jogos_instalados(&self.data.join("capas").join("android")) } else { Vec::new() };
+        *self.lib.apps.lock().unwrap() = apps;
+        self.lib.scan_async();
+    }
     fn launch(&mut self, p: &mut Plat, gi: usize) {
         let Some(g) = self.g(gi).cloned() else { return };
         // port (PortMaster): quem roda é o sistema, com a central fora da memória
         #[cfg(feature = "kms")]
         if SYSTEMS[g.sys].id == "ports" { p.launch_port(&g.path); return; }
+        if crate::systems::is_native(g.sys) { self.launch_native(p, &g); return; }
         let cdef = self.lib.core_for(g.sys);
         let core = cdef.plat_id();
         let Some(cpath) = self.core_installed(core) else {
@@ -943,7 +966,9 @@ impl Central {
         g.text_fit(F_TITLE, fs, x, ty + (1.0 - k) * 10.0 * u, right_col - x, TEXT, a * k, &tup, 0.0);
         let cdef = self.lib.core_for(s);
         let cp = self.core_installed(cdef.plat_id());
-        let v = [fmt_duration(gm.seconds), fmt_date(gm.added), gm.sessions.to_string(), cdef.label.to_string()];
+        // jogo da loja ou app do celular roda fora da central: não dá para medir o tempo daqui
+        let tempo = if crate::systems::is_native(s) { "fora da central".to_string() } else { fmt_duration(gm.seconds) };
+        let v = [tempo, fmt_date(gm.added), gm.sessions.to_string(), cdef.label.to_string()];
         let lb = ["TEMPO JOGADO", "CHEGOU EM", "SESSÕES", "RODA COM"];
         let mut sx = x;
         let sy = ty + 26.0 * u;
@@ -1082,6 +1107,9 @@ impl Central {
                 self.srow(RowKind::Action, 1, "Pasta de ROMs", &set.rom_dir, "Um console por pasta: snes, nes, gba, gb, gbc, md, ps1, n64, psp, nds, dc, arcade…");
                 let v = format!("{} jogos", self.order_all.len());
                 self.srow(RowKind::Action, 2, if self.scanning { "Procurando jogos…" } else { "Procurar jogos agora" }, &v, "Lê a pasta de novo. Também acontece sozinho toda vez que a central abre.");
+                let help = if cfg!(target_os = "android") { "Além da pasta de ROMs: Download, Documents, Emulation/roms, RetroArch/roms e cartão SD, e os jogos instalados no celular (abrem direto daqui)." }
+                    else { "Além da pasta de ROMs: Downloads, Documentos, Emulation/roms, RetroArch/roms e discos externos, e os jogos instalados pela Steam, GOG e Epic (abrem pela loja)." };
+                self.srow(RowKind::Toggle, 6, "Procurar no aparelho todo", onoff(set.procurar_aparelho), help);
                 let st = self.net.st.status.lock().unwrap().clone();
                 let busy = self.net.st.busy.load(Ordering::Acquire);
                 let v = if busy && self.net.st.core_state.load(Ordering::Acquire) != 1 {
@@ -1101,6 +1129,7 @@ impl Central {
                 let v = if dl_on && self.net.st.busy.load(Ordering::Acquire) { self.net.st.status.lock().unwrap().clone() } else if missing == 0 { "todos instalados".into() } else { format!("faltam {missing}") };
                 self.srow(RowKind::Action, 5, "Baixar todos os núcleos", &v, "Baixa de uma vez os emuladores que não vieram no app (precisa de internet; alguns são grandes).");
                 for s in 0..SYSTEMS.len() {
+                    if crate::systems::is_native(s) { continue; }
                     let cdef = self.lib.core_for(s);
                     let id = cdef.plat_id();
                     let nopt = SYSTEMS[s].cores.len();
@@ -1222,6 +1251,7 @@ impl Central {
                 20 => { s.touch_opacity += step * 10; if s.touch_opacity > 100 { s.touch_opacity = if dir != 0 { 100 } else { 30 }; } s.touch_opacity = s.touch_opacity.max(30); }
                 21 => { s.touch_size += step * 10; if s.touch_size > 160 { s.touch_size = if dir != 0 { 160 } else { 70 }; } s.touch_size = s.touch_size.max(70); }
                 22 => s.vibrate = !s.vibrate,
+                6 => s.procurar_aparelho = !s.procurar_aparelho,
                 30 => s.autosave = !s.autosave,
                 31 => s.smooth = !s.smooth,
                 32 => s.show_fps = !s.show_fps,
@@ -1229,10 +1259,14 @@ impl Central {
                 _ => changed = false,
             }
         }
-        if changed { self.lib.save_settings(); return; }
+        if changed {
+            self.lib.save_settings();
+            if id == 6 { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
+            return;
+        }
         match id {
             1 => p.pick_folder(),
-            2 => { self.lib.scan_async(); self.show_toast("Procurando jogos…", 2.0); }
+            2 => { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
             3 => { self.net.covers_now(); self.show_toast("Procurando capas…", 2.5); }
             4 => { let d = self.rom_dir.clone(); let _ = std::fs::create_dir_all(&d); p.open_url(&d); }
             40 => { p.ask_login(); }
@@ -1589,7 +1623,7 @@ impl Central {
             }
             A::Access => p.request_storage_access(),
             A::Pick => p.pick_folder(),
-            A::Rescan => { self.lib.scan_async(); self.show_toast("Procurando jogos…", 2.0); }
+            A::Rescan => { self.procurar_jogos(p); self.show_toast("Procurando jogos…", 2.0); }
             A::DlgCancel => { if self.dlg_all > 0 { self.dlg_all = 0; } self.dlg_core = false; self.net.cancel(); self.wake(0.3); }
             A::AllGo => {
                 let mut m = self.missing_cores();
@@ -1957,7 +1991,7 @@ impl Central {
         let ok = p.has_storage_access();
         self.user = p.user_dir();
         if !ok && self.screen != Sc::Access { self.screen = Sc::Access; self.screen_t = self.t; }
-        else if ok && self.screen == Sc::Access { self.screen = Sc::Home; self.screen_t = self.t; self.lib.scan_async(); self.scanned = true; }
+        else if ok && self.screen == Sc::Access { self.screen = Sc::Home; self.screen_t = self.t; self.procurar_jogos(p); self.scanned = true; }
         self.check_picked(p);
         self.check_text(p);
         if let Some((u, pw)) = p.take_login() { self.net.login(u, pw, &self.pdata); self.show_toast("Entrando no RetroAchievements…", 3.0); }
@@ -1968,7 +2002,7 @@ impl Central {
             if !dir.is_empty() {
                 self.lib.data.lock().unwrap().set.rom_dir = dir;
                 self.lib.save_settings();
-                self.lib.scan_async();
+                self.procurar_jogos(p);
                 self.show_toast("Pasta escolhida. Procurando jogos…", 2.5);
             }
         }
@@ -1987,7 +2021,7 @@ impl Central {
         }
         if self.dev.is_none() { self.dev = Some(device::detect(p.device_info())); }
         self.check_access(p);
-        if !self.scanned && self.screen != Sc::Access { self.lib.scan_async(); self.scanned = true; }
+        if !self.scanned && self.screen != Sc::Access { self.procurar_jogos(p); self.scanned = true; }
     }
 }
 
