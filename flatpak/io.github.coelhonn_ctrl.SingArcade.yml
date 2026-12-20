@@ -1,0 +1,67 @@
+# Sing Arcade como app Flatpak (Linux de mesa: Pop!_OS, Ubuntu, Fedora, Steam Deck...).
+# Não use direto: rode scripts/empacotar-flatpak.sh, que baixa os núcleos e gera o .flatpak.
+app-id: io.github.coelhonn_ctrl.SingArcade
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: sing-arcade
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  # controles (USB/Bluetooth) e placa de vídeo
+  - --device=all
+  # ROMs em qualquer pasta da casa, pendrives e HDs externos, e os jogos da Steam
+  - --filesystem=home
+  - --filesystem=/media
+  - --filesystem=/run/media
+  - --filesystem=/mnt
+  - --filesystem=~/.var/app/com.valvesoftware.Steam:ro
+  # diálogos do sistema (escolher pasta, login) e jogos da GOG abrem fora da caixa (flatpak-spawn --host)
+  - --talk-name=org.freedesktop.Flatpak
+  # não deixa o PC dormir durante o jogo
+  - --talk-name=org.freedesktop.ScreenSaver
+
+modules:
+  - name: sing-arcade
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/sing-arcade/cargo
+        CARGO_TERM_COLOR: never
+      # as dependências do Cargo são baixadas na compilação (uso pessoal; o Flathub exigiria vendorizar)
+      build-args:
+        - --share=network
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - .flatpak-builder
+          - flatpak/build
+          - flatpak/repo
+          - flatpak/extras
+    build-commands:
+      - cargo build --release -p sing
+      - install -Dm755 target/release/sing-arcade /app/lib/sing-arcade/sing-arcade
+      - mkdir -p /app/bin && ln -sf ../lib/sing-arcade/sing-arcade /app/bin/sing-arcade
+      - install -Dm644 flatpak/io.github.coelhonn_ctrl.SingArcade.desktop -t /app/share/applications
+      - install -Dm644 crates/sing/assets/icon.png /app/share/icons/hicolor/512x512/apps/io.github.coelhonn_ctrl.SingArcade.png
+      - v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); sed "s/release version=\"[^\"]*\"/release version=\"$v\"/" flatpak/io.github.coelhonn_ctrl.SingArcade.metainfo.xml > m.xml && install -Dm644 m.xml /app/share/metainfo/io.github.coelhonn_ctrl.SingArcade.metainfo.xml
+
+  # núcleos libretro de Linux (buildbot.libretro.com) e arquivos de apoio do PPSSPP e do Dolphin,
+  # ao lado do executável, onde a central procura (pastas nucleos/ e sistema/)
+  - name: nucleos
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: extras
+    build-commands:
+      - mkdir -p /app/lib/sing-arcade
+      - cp -r nucleos sistema /app/lib/sing-arcade/

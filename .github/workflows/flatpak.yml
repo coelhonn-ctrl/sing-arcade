@@ -1,0 +1,25 @@
+# Gera o Sing Arcade em Flatpak (Linux) sem publicar Release: o .flatpak fica nos artefatos da
+# execução (aba Actions → a execução → Artifacts). Roda sozinho quando um PR mexe no Flatpak.
+name: Flatpak (Linux)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - flatpak/**
+      - scripts/empacotar-flatpak.sh
+      - nucleos-linux.txt
+      - .github/workflows/flatpak.yml
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq flatpak flatpak-builder unzip
+      - run: scripts/empacotar-flatpak.sh saida
+      - uses: actions/upload-artifact@v4
+        with: { name: sing-arcade-flatpak, path: saida/*.flatpak, retention-days: 14, compression-level: 0 }

@@ -56,6 +56,10 @@ pub struct DesktopOpts {
     pub fullscreen: bool,
 }
 
+/// Id do app no Linux (Flatpak, arquivo .desktop e nome da janela).
+#[cfg(all(unix, not(target_os = "macos")))]
+const APP_ID: &str = "io.github.coelhonn_ctrl.SingArcade";
+
 fn log_line(s: &str) { eprintln!("{s}"); }
 
 fn dirs() -> Paths {
@@ -215,7 +219,22 @@ impl Plat {
     pub fn abrir_nativo(&mut self, alvo: &str) {
         if alvo.contains("://") { self.open_url(alvo); return; }
         let exe = std::path::Path::new(alvo);
+        #[cfg(not(windows))]
+        let mut c = if flatpak::dentro() {
+            // no Flatpak o jogo da GOG é do sistema, fora da caixa
+            let mut c = std::process::Command::new("flatpak-spawn");
+            c.arg("--host");
+            if let Some(d) = exe.parent() { c.arg(format!("--directory={}", d.display())); }
+            c.arg(exe);
+            c
+        } else {
+            let mut c = std::process::Command::new(exe);
+            if let Some(d) = exe.parent() { c.current_dir(d); }
+            c
+        };
+        #[cfg(windows)]
         let mut c = std::process::Command::new(exe);
+        #[cfg(windows)]
         if let Some(d) = exe.parent() { c.current_dir(d); }
         if let Err(e) = c.spawn() { sing_libretro::log(&format!("não abriu {alvo}: {e}")); }
     }
@@ -242,8 +261,10 @@ impl Plat {
                 std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", ps]).creation_flags(0x0800_0000).output()
             };
             #[cfg(not(windows))]
-            let r = std::process::Command::new("zenity").args(["--file-selection", "--directory", "--title=Pasta de ROMs da Sing Arcade"]).output()
-                .or_else(|_| std::process::Command::new("kdialog").args(["--getexistingdirectory", "."]).output());
+            // 127: o sistema não tem o programa (pelo flatpak-spawn o erro vem assim, não como falha ao abrir)
+            let r = flatpak::do_sistema("zenity").args(["--file-selection", "--directory", "--title=Pasta de ROMs da Sing Arcade"]).output()
+                .ok().filter(|o| o.status.code() != Some(127)).ok_or(())
+                .or_else(|_| flatpak::do_sistema("kdialog").args(["--getexistingdirectory", "."]).output().map_err(|_| ()));
             if let Ok(o) = r {
                 let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
                 if !s.is_empty() { *out.lock().unwrap() = Some(s); }
@@ -274,7 +295,7 @@ if ($f.ShowDialog() -eq 'OK') { $u.Text; $p.Text }"#;
                     .map(|o| String::from_utf8_lossy(&o.stdout).replace('\r', "").replacen('\n', "\t", 1))
             };
             #[cfg(not(windows))]
-            let r = std::process::Command::new("zenity").args(["--forms", "--title=RetroAchievements", "--text=Entre na sua conta", "--add-entry=Usuário", "--add-password=Senha", "--separator=\t"]).output()
+            let r = flatpak::do_sistema("zenity").args(["--forms", "--title=RetroAchievements", "--text=Entre na sua conta", "--add-entry=Usuário", "--add-password=Senha", "--separator=\t"]).output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
             if let Ok(s) = r {
                 let s = s.trim_end_matches(['\n', '\r']);
@@ -296,7 +317,7 @@ if ($f.ShowDialog() -eq 'OK') { $u.Text; $p.Text }"#;
                 std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &ps]).creation_flags(0x0800_0000).output()
             };
             #[cfg(not(windows))]
-            let r = std::process::Command::new("zenity").args(["--entry", &format!("--title={title}"), "--text=Nome", &format!("--entry-text={initial}")]).output();
+            let r = flatpak::do_sistema("zenity").args(["--entry", &format!("--title={title}"), "--text=Nome", &format!("--entry-text={initial}")]).output();
             if let Ok(o) = r {
                 let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
                 if !s.is_empty() { *out.lock().unwrap() = Some(s); }
@@ -396,6 +417,13 @@ fn create_plat(el: &ActiveEventLoop, game_args: Option<Vec<String>>, opts: &Desk
         if opts.fullscreen { attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None))); }
     }
     if let Some(icon) = crate::fonts::window_icon() { attrs = attrs.with_window_icon(Some(icon)); }
+    // Linux: o nome da janela é o id do app, para o menu e a barra de tarefas acharem o ícone (Flatpak)
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use winit::platform::{wayland::WindowAttributesExtWayland, x11::WindowAttributesExtX11};
+        attrs = WindowAttributesExtWayland::with_name(attrs, APP_ID, "sing-arcade");
+        attrs = WindowAttributesExtX11::with_name(attrs, APP_ID, "sing-arcade");
+    }
     let template = ConfigTemplateBuilder::new().with_alpha_size(8);
     let (window, gl_config) = DisplayBuilder::new()
         .with_window_attributes(Some(attrs))
@@ -661,6 +689,20 @@ pub fn run(make: MakeScreen) {
             cmd.creation_flags(0x0000_0008); // DETACHED_PROCESS
         }
         if let Err(e) = cmd.spawn() { log_line(&format!("não abri o próximo processo: {e}")); }
+    }
+}
+
+/// Versão Flatpak (Linux): o app roda numa caixa com o runtime do Flatpak. Os diálogos do sistema
+/// (zenity/kdialog) e os jogos da GOG não estão dentro dela; vão para o sistema por `flatpak-spawn --host`.
+#[cfg(not(windows))]
+mod flatpak {
+    pub fn dentro() -> bool { std::path::Path::new("/.flatpak-info").exists() }
+    /// Comando de um programa do sistema (fora da caixa quando é Flatpak).
+    pub fn do_sistema(prog: &str) -> std::process::Command {
+        if !dentro() { return std::process::Command::new(prog); }
+        let mut c = std::process::Command::new("flatpak-spawn");
+        c.args(["--host", prog]);
+        c
     }
 }
 

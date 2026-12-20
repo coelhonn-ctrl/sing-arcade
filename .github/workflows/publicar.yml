@@ -1,4 +1,4 @@
-# Publica uma versão: compila Windows, Android e Sing OS e cria o Release vX.Y.Z (versão do
+# Publica uma versão: compila Windows, Android, Linux (Flatpak) e Sing OS e cria o Release vX.Y.Z (versão do
 # Cargo.toml). Os apps se atualizam a partir desse Release.
 #
 # Como usar: suba a versão no Cargo.toml (e versionCode/versionName no AndroidManifest.xml),
@@ -121,8 +121,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: singos, path: saida/*, retention-days: 3, compression-level: 0 }
 
+  linux:
+    needs: versao
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq flatpak flatpak-builder unzip
+      - run: scripts/empacotar-flatpak.sh saida
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: saida/*, retention-days: 3, compression-level: 0 }
+
   publicar:
-    needs: [versao, windows, android, singos]
+    needs: [versao, windows, android, singos, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
