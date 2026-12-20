@@ -9,3 +9,8 @@
 SYSTEM
 /sing-os/trabalho
 /sing-os-trabalho
+/.flatpak-builder
+/flatpak/build
+/flatpak/repo
+/flatpak/extras
+*.flatpak

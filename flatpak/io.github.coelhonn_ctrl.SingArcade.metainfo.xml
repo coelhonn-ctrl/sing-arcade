@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.coelhonn_ctrl.SingArcade</id>
+  <name>Sing Arcade</name>
+  <summary>Todos os seus jogos e consoles num lugar só</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <developer id="io.github.coelhonn_ctrl">
+    <name>Coelho</name>
+  </developer>
+  <description>
+    <p>Central de emulação com núcleos libretro embutidos, perfis, conquistas, capas reais e ajuste automático para o seu hardware.</p>
+  </description>
+  <launchable type="desktop-id">io.github.coelhonn_ctrl.SingArcade.desktop</launchable>
+  <url type="homepage">https://github.com/coelhonn-ctrl/sing-arcade</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.6.4" date="2026-12-19"/>
+  </releases>
+</component>

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Sing Arcade
+GenericName=Central de jogos
+Comment=Todos os seus jogos e consoles num lugar só
+Exec=sing-arcade
+Icon=io.github.coelhonn_ctrl.SingArcade
+Terminal=false
+Categories=Game;Emulator;
+Keywords=emulador;jogos;retro;libretro;console;
+StartupWMClass=io.github.coelhonn_ctrl.SingArcade
+StartupNotify=true
